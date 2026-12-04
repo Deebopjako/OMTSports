@@ -1,0 +1,3181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Titan Golf Club — CSUF</title>
+
+<script>
+/* Titan Golf Club — loads the published site data (so every visitor sees the admin's edits),
+   applies the saved color scheme before first paint, and publishes edits when the admin is signed in. */
+(function(){
+  var PFX = 'titanGolfClub_', VK = 'tgc_srvVersion', DK = 'tgc_dirty', API = '/.netlify/functions/site-data';
+  var ls = null;
+  try{ ls = window.localStorage; ls.getItem('x'); }catch(e){ ls = null; }
+  var T = window.__tgc = { admin:false, setStatus:null };
+
+  function keys(){
+    var out = [];
+    if (!ls) return out;
+    for (var i = 0; i < ls.length; i++){ var k = ls.key(i); if (k && k.indexOf(PFX) === 0) out.push(k); }
+    return out;
+  }
+  function snapshot(){ var d = {}; keys().forEach(function(k){ d[k] = ls.getItem(k); }); return d; }
+  T.snapshot = snapshot;
+  function status(msg, kind){ if (T.setStatus) T.setStatus(msg, kind); }
+
+  /* ---- 1. Pull the latest published edits (skipped if this browser has unpublished admin changes) ---- */
+  if (ls){
+    try{
+      if (ls.getItem(DK) !== '1'){
+        var x = new XMLHttpRequest();
+        x.open('GET', API + '?since=' + encodeURIComponent(ls.getItem(VK) || ''), false);
+        x.send();
+        if (x.status === 200){
+          var r = JSON.parse(x.responseText);
+          if (r && r.data && typeof r.data === 'object'){
+            keys().forEach(function(k){ ls.removeItem(k); });
+            Object.keys(r.data).forEach(function(k){ if (k.indexOf(PFX) === 0) ls.setItem(k, r.data[k]); });
+            if (r.version) ls.setItem(VK, String(r.version));
+          }
+        }
+      }
+    }catch(e){ /* offline or function not deployed: fall back to whatever is cached */ }
+  }
+
+  /* ---- 2. Color scheme ---- */
+  T.defaultTheme = { navy:'#041B3F', royal:'#14428F', orange:'#FF6A13', cream:'#F6F1E4' };
+  function hex2rgb(h){ h = String(h).replace('#',''); var n = parseInt(h, 16); return [(n>>16)&255, (n>>8)&255, n&255]; }
+  function rgb2hex(r,g,b){ return '#' + [r,g,b].map(function(v){ v = Math.max(0, Math.min(255, Math.round(v))); return (v < 16 ? '0' : '') + v.toString(16); }).join(''); }
+  function mix(a, b, p){ var A = hex2rgb(a), B = hex2rgb(b); return rgb2hex(A[0]+(B[0]-A[0])*p, A[1]+(B[1]-A[1])*p, A[2]+(B[2]-A[2])*p); }
+  function rgba(h, a){ var c = hex2rgb(h); return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+  var HEX = /^#[0-9a-f]{6}$/i;
+  T.applyTheme = function(th){
+    var s = document.documentElement.style;
+    var names = ['--navy','--navy-2','--royal','--royal-light','--orange','--orange-deep','--cream','--cream-dim','--ink','--line','--line-dark'];
+    if (!th){ names.forEach(function(n){ s.removeProperty(n); }); return; }
+    var d = T.defaultTheme;
+    var navy = HEX.test(th.navy) ? th.navy : d.navy, royal = HEX.test(th.royal) ? th.royal : d.royal;
+    var orange = HEX.test(th.orange) ? th.orange : d.orange, cream = HEX.test(th.cream) ? th.cream : d.cream;
+    var ink = mix(navy, '#000000', 0.3);
+    s.setProperty('--navy', navy);
+    s.setProperty('--navy-2', mix(navy, '#ffffff', 0.07));
+    s.setProperty('--royal', royal);
+    s.setProperty('--royal-light', mix(royal, '#ffffff', 0.25));
+    s.setProperty('--orange', orange);
+    s.setProperty('--orange-deep', mix(orange, '#000000', 0.15));
+    s.setProperty('--cream', cream);
+    s.setProperty('--cream-dim', mix(cream, '#000000', 0.05));
+    s.setProperty('--ink', ink);
+    s.setProperty('--line', rgba(cream, 0.16));
+    s.setProperty('--line-dark', rgba(ink, 0.14));
+  };
+  try{ var th = JSON.parse((ls && ls.getItem(PFX + 'theme_v1')) || 'null'); if (th) T.applyTheme(th); }catch(e){}
+
+  /* ---- 3. Publishing (only does anything while the admin is in edit mode) ---- */
+  function handle(code, text){
+    var j = {}; try{ j = JSON.parse(text); }catch(e){}
+    if (code === 200 && j.version){
+      ls.setItem(VK, String(j.version)); ls.removeItem(DK);
+      status('Published ✓ — live for all visitors', 'ok'); return true;
+    }
+    if (code === 401) status('Not published: please log in again', 'err');
+    else if (code === 403) status('Not published: this account is not authorized', 'err');
+    else if (code === 413) status('Not published: too much data (try smaller photos)', 'err');
+    else status('Not published: ' + (j.error || ('error ' + code)), 'err');
+    return false;
+  }
+  var timer = null, inflight = false, again = false;
+  function publishAsync(){
+    if (!ls) return;
+    ls.setItem(DK, '1');
+    if (inflight){ again = true; return; }
+    inflight = true; status('Publishing…', 'busy');
+    fetch(API, { method:'POST', credentials:'same-origin', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ data: snapshot() }) })
+      .then(function(res){ return res.text().then(function(txt){ return [res.status, txt]; }); })
+      .then(function(a){ inflight = false; handle(a[0], a[1]); if (again){ again = false; publishAsync(); } })
+      .catch(function(){ inflight = false; status('Not published: network error', 'err'); });
+  }
+  function schedule(){ ls.setItem(DK, '1'); status('Unpublished changes…', 'busy'); clearTimeout(timer); timer = setTimeout(publishAsync, 1500); }
+  T.publishNow = function(){
+    clearTimeout(timer);
+    if (!ls) return false;
+    try{
+      var x = new XMLHttpRequest();
+      x.open('POST', API, false); x.withCredentials = true;
+      x.setRequestHeader('Content-Type', 'application/json');
+      status('Publishing…', 'busy');
+      x.send(JSON.stringify({ data: snapshot() }));
+      return handle(x.status, x.responseText);
+    }catch(e){ status('Not published: network error', 'err'); return false; }
+  };
+  if (ls && window.Storage){
+    var _set = Storage.prototype.setItem, _rem = Storage.prototype.removeItem;
+    Storage.prototype.setItem = function(k, v){ _set.call(this, k, v); if (this === ls && T.admin && String(k).indexOf(PFX) === 0) schedule(); };
+    Storage.prototype.removeItem = function(k){ _rem.call(this, k); if (this === ls && T.admin && String(k).indexOf(PFX) === 0) schedule(); };
+  }
+  window.addEventListener('beforeunload', function(e){
+    if (T.admin && ls && ls.getItem(DK) === '1'){ e.preventDefault(); e.returnValue = ''; }
+  });
+})();
+</script>
+<meta name="description" content="Titan Golf Club — Cal State Fullerton's student golf community. Tee times, socials, and clinics for every skill level.">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700;9..144,900&family=Inter:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --navy:        #041B3F;   /* Titan blue — deep field */
+    --royal:       #14428F;   /* royal blue accent */
+    --royal-light: #2F63C4;
+    --orange:      #FF6A13;   /* Titan orange */
+    --orange-deep: #D9540A;
+    --cream:       #F6F1E4;   /* scorecard paper */
+    --cream-dim:   #EAE2CC;
+    --ink:         #0B1B33;
+    --line:        rgba(246,241,228,0.16);
+    --line-dark:   rgba(11,27,51,0.14);
+    --navy-2:      #082450;
+    --radius:      2px;
+  }
+
+  *{ box-sizing:border-box; }
+  html{ scroll-behavior:smooth; }
+  body{
+    margin:0;
+    background:var(--cream);
+    color:var(--ink);
+    font-family:'Inter', sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  @media (prefers-reduced-motion: reduce){
+    html{ scroll-behavior:auto; }
+    *{ animation-duration:0.01ms !important; animation-iteration-count:1 !important; transition-duration:0.01ms !important; }
+  }
+
+  h1,h2,h3,.display{ font-family:'Fraunces', serif; letter-spacing:-0.01em; margin:0; }
+  .mono{ font-family:'Space Mono', monospace; }
+
+  a{ color:inherit; }
+  img{ max-width:100%; display:block; }
+  .wrap{ max-width:1180px; margin:0 auto; padding:0 28px; }
+  section{ position:relative; }
+
+  ::selection{ background:var(--orange); color:var(--navy); }
+
+  /* focus visibility */
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible{
+    outline:3px solid var(--orange);
+    outline-offset:2px;
+  }
+
+  /* ---------- TOP BAR ---------- */
+  .topbar{
+    background:var(--navy);
+    color:var(--cream);
+    border-bottom:1px solid var(--line);
+  }
+  .topbar-inner{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:14px 28px;
+    max-width:1180px; margin:0 auto;
+  }
+  .brand{
+    display:flex; align-items:center; gap:12px;
+    text-decoration:none;
+  }
+  .brand-mark{
+    width:var(--logo-size, 38px); height:var(--logo-size, 38px); border-radius:50%;
+    background:radial-gradient(circle at 32% 30%, #ffffff 0 3px, transparent 4px) ,
+               repeating-radial-gradient(circle at 50% 50%, var(--cream) 0 1px, transparent 1px 7px);
+    background-color:var(--royal);
+    background-size:cover; background-position:center;
+    border:2px solid var(--orange);
+    flex:0 0 auto;
+    overflow:hidden;
+    transition:width .15s ease, height .15s ease;
+  }
+  .brand-text{ line-height:1.1; }
+  .brand-text .t1{ font-family:'Fraunces', serif; font-weight:700; font-size:17px; letter-spacing:0.01em; }
+  .brand-text .t2{ font-family:'Space Mono', monospace; font-size:10.5px; letter-spacing:0.14em; text-transform:uppercase; color:var(--orange); }
+
+  nav.primary{
+    display:none; flex-direction:column; gap:0;
+    position:absolute; top:100%; left:0; right:0; z-index:500;
+    background:var(--navy); border-bottom:3px solid var(--orange);
+    box-shadow:0 18px 30px rgba(0,0,0,0.25);
+    padding:6px 28px 18px; max-height:calc(100vh - 60px); overflow-y:auto;
+  }
+  nav.primary.open{ display:flex; }
+  .nav-link-item{
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    border-top:1px solid var(--line); padding:4px 0;
+  }
+  .nav-link-item:first-child{ border-top:none; }
+  nav.primary a{
+    text-decoration:none; color:var(--cream);
+    font-size:15px; font-weight:600; letter-spacing:0.02em;
+    position:relative; padding:12px 2px;
+    display:inline-flex; align-items:center; gap:5px;
+    transition:color .2s ease, transform .2s ease;
+  }
+  nav.primary a::before{
+    content:"›"; color:var(--orange); opacity:0; transform:translateX(-6px);
+    transition:opacity .2s ease, transform .2s ease;
+    font-weight:800;
+  }
+  nav.primary a:hover{ color:var(--orange); }
+  nav.primary a:hover::before{ opacity:1; transform:translateX(0); }
+  nav.primary a.btn{ margin:10px 0; }
+  nav.primary a.btn::before{ content:none; }
+  .nav-item-tools{ display:none; align-items:center; gap:4px; flex:0 0 auto; }
+  body.edit-active .nav-item-tools{ display:flex; }
+  .nav-link-edit, .nav-link-del{
+    background:rgba(246,241,228,0.12); border:1px solid var(--line); color:var(--cream);
+    width:26px; height:26px; border-radius:50%; font-size:12px; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; padding:0;
+  }
+  .nav-link-del:hover{ background:#c0392b; border-color:#c0392b; }
+  .nav-link-edit:hover{ background:var(--royal); border-color:var(--royal); }
+  #add-nav-link-btn{
+    display:none; width:100%; justify-content:center; margin-top:12px;
+    color:var(--cream); border-color:var(--line); font-size:12px; padding:10px 14px;
+  }
+  body.edit-active #add-nav-link-btn{ display:inline-flex; }
+  #nav-overlay{ display:none; position:fixed; inset:0; z-index:499; background:rgba(4,27,63,0.35); }
+  #nav-overlay.open{ display:block; }
+  .topbar{ position:relative; }
+
+  .nav-toggle{
+    display:flex; align-items:center; gap:8px; background:none;
+    border:1.5px solid var(--line); border-radius:20px; padding:8px 16px;
+    color:var(--cream); font-size:14px; font-weight:600; cursor:pointer;
+  }
+  .nav-toggle:hover{ border-color:var(--orange); color:var(--orange); }
+  .btn{
+    display:inline-flex; align-items:center; gap:8px;
+    padding:11px 22px;
+    font-weight:700; font-size:13.5px; letter-spacing:0.03em; text-transform:uppercase;
+    text-decoration:none; cursor:pointer; border:none;
+    border-radius:var(--radius);
+    transition:transform .15s ease, box-shadow .15s ease, background .15s ease;
+  }
+  .btn-orange{ background:var(--orange); color:var(--navy); }
+  .btn-orange:hover{ background:#ff7d31; transform:translateY(-1px); box-shadow:0 6px 18px rgba(255,106,19,0.35); }
+  .btn-outline{ background:transparent; color:var(--cream); border:1.5px solid var(--line); }
+  .btn-outline:hover{ border-color:var(--orange); color:var(--orange); }
+  .btn-navy{ background:var(--navy); color:var(--cream); }
+  .btn-navy:hover{ background:#08284f; transform:translateY(-1px); }
+
+  /* ---------- HERO — scorecard ticket ---------- */
+  .hero{
+    background:
+      radial-gradient(1100px 520px at 82% -10%, rgba(255,106,19,0.16), transparent 60%),
+      linear-gradient(180deg, var(--navy) 0%, var(--navy-2) 100%);
+    color:var(--cream);
+    padding:76px 0 0;
+    overflow:hidden;
+  }
+  .hero-grid{
+    display:grid; grid-template-columns:1.15fr 0.85fr; gap:56px; align-items:center;
+    padding-bottom:64px;
+  }
+  .eyebrow{
+    display:inline-flex; align-items:center; gap:10px;
+    font-family:'Space Mono', monospace; font-size:12px; letter-spacing:0.16em; text-transform:uppercase;
+    color:var(--orange); margin-bottom:22px;
+  }
+  .eyebrow::before{ content:""; width:22px; height:2px; background:var(--orange); display:inline-block; }
+  .hero h1{
+    font-size:clamp(40px, 5.6vw, 74px);
+    font-weight:600;
+    line-height:0.98;
+    color:var(--cream);
+  }
+  .hero h1 em{ font-style:italic; color:var(--orange); font-weight:500; }
+  .hero p.lede{
+    font-size:17px; line-height:1.65; color:rgba(246,241,228,0.78);
+    max-width:480px; margin:24px 0 34px;
+  }
+  .hero-ctas{ display:flex; gap:14px; flex-wrap:wrap; }
+
+  .hero-stats{
+    display:flex; gap:0; margin-top:46px; border-top:1px solid var(--line);
+  }
+  .hstat{ padding:18px 26px 0 0; margin-right:26px; border-right:1px solid var(--line); }
+  .hstat:last-child{ border-right:none; }
+  .hstat .num{ font-family:'Fraunces', serif; font-size:30px; color:var(--orange); font-weight:600; }
+  .hstat .lab{ font-size:11.5px; letter-spacing:0.08em; text-transform:uppercase; color:rgba(246,241,228,0.6); margin-top:2px; }
+
+  /* the scorecard ticket */
+  .ticket{
+    background:var(--cream);
+    color:var(--ink);
+    border-radius:6px;
+    padding:26px 26px 22px;
+    box-shadow:0 30px 70px rgba(0,0,0,0.45);
+    transform:rotate(2.5deg);
+    position:relative;
+  }
+  .ticket::before{
+    content:"";
+    position:absolute; inset:8px;
+    border:1.5px dashed rgba(11,27,51,0.18);
+    border-radius:3px;
+    pointer-events:none;
+  }
+  .ticket-head{
+    display:flex; justify-content:space-between; align-items:flex-start;
+    border-bottom:2px solid var(--navy); padding-bottom:12px; margin-bottom:14px;
+  }
+  .ticket-head .club{ font-family:'Fraunces', serif; font-weight:700; font-size:20px; }
+  .ticket-head .sub{ font-family:'Space Mono', monospace; font-size:10px; letter-spacing:0.1em; text-transform:uppercase; color:var(--royal); margin-top:2px; }
+  .ticket-head .badge{
+    background:var(--orange); color:var(--navy); font-family:'Space Mono', monospace;
+    font-size:10.5px; font-weight:700; padding:5px 9px; border-radius:3px; letter-spacing:0.05em;
+  }
+  .score-row{ display:grid; grid-template-columns:1fr repeat(3, 46px); gap:6px; align-items:center; padding:7px 0; border-bottom:1px solid rgba(11,27,51,0.1); font-size:13px; }
+  .score-row.header{ font-family:'Space Mono', monospace; font-size:10px; text-transform:uppercase; letter-spacing:0.06em; color:var(--royal); border-bottom:1.5px solid var(--navy); padding-bottom:8px; }
+  .score-row .hole-name{ font-weight:600; }
+  .score-row span{ text-align:center; font-family:'Space Mono', monospace; }
+  .score-row .to-par{ color:var(--orange-deep); font-weight:700; }
+  .ticket-foot{
+    display:flex; justify-content:space-between; align-items:center;
+    margin-top:16px; padding-top:12px; border-top:2px solid var(--navy);
+  }
+  .ticket-foot .total{ font-family:'Fraunces', serif; font-weight:700; font-size:15px; }
+  .ticket-foot .stamp{
+    font-family:'Space Mono', monospace; font-size:10px; color:var(--royal);
+    border:1.5px solid var(--royal); padding:4px 8px; border-radius:20px; transform:rotate(-4deg);
+  }
+
+  /* ---------- MARQUEE STRIP ---------- */
+  .marquee{
+    background:var(--orange); color:var(--navy);
+    overflow:hidden; white-space:nowrap;
+    border-top:1px solid rgba(4,27,63,0.15); border-bottom:1px solid rgba(4,27,63,0.15);
+  }
+  .marquee-track{
+    display:inline-block; padding:10px 0;
+    animation:scroll-left 26s linear infinite;
+    font-family:'Space Mono', monospace; font-size:12.5px; font-weight:700; letter-spacing:0.05em; text-transform:uppercase;
+  }
+  .marquee-track span{ margin:0 26px; }
+  @keyframes scroll-left{ from{ transform:translateX(0); } to{ transform:translateX(-50%); } }
+
+  /* ---------- SECTION HEADERS ---------- */
+  .sec-head{ max-width:640px; margin-bottom:48px; }
+  .sec-head .eyebrow{ color:var(--orange-deep); }
+  .sec-head .eyebrow::before{ background:var(--orange-deep); }
+  .sec-head h2{ font-size:clamp(30px,3.6vw,44px); font-weight:600; color:var(--navy); line-height:1.05; }
+  .sec-head p{ font-size:16px; color:#3a4a63; line-height:1.6; margin-top:16px; }
+
+  /* ---------- ABOUT / WHY ---------- */
+  .about{ padding:100px 0 90px; background:var(--cream); }
+  .about-grid{ display:grid; grid-template-columns:repeat(3, 1fr); gap:2px; background:var(--line-dark); border:1px solid var(--line-dark); }
+  .about-card{ background:var(--cream); padding:34px 30px 38px; }
+  .about-card .idx{ font-family:'Space Mono', monospace; font-size:12px; color:var(--orange-deep); letter-spacing:0.08em; }
+  .about-card h3{ font-size:21px; margin:14px 0 10px; color:var(--navy); font-weight:600; }
+  .about-card p{ font-size:14.5px; line-height:1.6; color:#48566d; margin:0; }
+
+  /* ---------- EVENTS — full scorecard table ---------- */
+  .events{ padding:96px 0; background:var(--navy); color:var(--cream); }
+  .events .sec-head h2{ color:var(--cream); }
+  .events .sec-head p{ color:rgba(246,241,228,0.72); }
+  .events .eyebrow{ color:var(--orange); }
+  .events .eyebrow::before{ background:var(--orange); }
+
+  .card-table{
+    background:var(--cream); color:var(--ink); border-radius:6px; overflow:hidden;
+    box-shadow:0 26px 60px rgba(0,0,0,0.35);
+  }
+  .card-table-head{
+    display:grid; grid-template-columns: 1.2fr 1fr 1fr 0.9fr 0.9fr 1fr;
+    background:var(--navy); color:var(--cream);
+    font-family:'Space Mono', monospace; font-size:11px; letter-spacing:0.08em; text-transform:uppercase;
+    padding:16px 22px;
+  }
+  .card-table-body{ max-height:540px; overflow-y:auto; }
+  .card-table-row{
+    display:grid; grid-template-columns: 1.2fr 1fr 1fr 0.9fr 0.9fr 1fr;
+    align-items:center;
+    padding:18px 22px;
+    border-bottom:1px solid rgba(11,27,51,0.1);
+    font-size:14px;
+    transition:background .15s ease;
+  }
+  body.edit-active .card-table-row{ grid-template-columns: 1.2fr 1fr 1fr 0.9fr 0.9fr 1fr auto; }
+  .remove-event-btn{
+    display:none; background:transparent; border:1.5px solid #c0392b; color:#c0392b;
+    padding:6px 10px; font-size:10.5px; font-weight:700; letter-spacing:0.02em; text-transform:uppercase;
+    border-radius:20px; cursor:pointer; white-space:nowrap; margin-left:10px;
+  }
+  body.edit-active .remove-event-btn{ display:inline-block; }
+  .card-table-row:last-child{ border-bottom:none; }
+  .card-table-row:hover{ background:rgba(255,106,19,0.07); }
+  .card-table-row .event-name{ font-weight:700; color:var(--navy); font-family:'Fraunces', serif; font-size:16px; }
+  .card-table-row .mono{ color:#465773; }
+  .status-pill{
+    justify-self:start;
+    font-family:'Space Mono', monospace; font-size:10.5px; font-weight:700; letter-spacing:0.04em;
+    padding:5px 10px; border-radius:20px; text-transform:uppercase;
+  }
+  .status-open{ background:rgba(20,66,143,0.12); color:var(--royal); }
+  .status-fewleft{ background:rgba(255,106,19,0.15); color:var(--orange-deep); }
+  .status-full{ background:rgba(11,27,51,0.1); color:#6b7789; }
+  .row-btn{
+    justify-self:end;
+    font-family:'Inter', sans-serif; font-size:12.5px; font-weight:700; letter-spacing:0.02em;
+    color:var(--orange-deep); text-decoration:none; text-transform:uppercase;
+    border-bottom:1.5px solid var(--orange-deep); padding-bottom:2px;
+  }
+  .row-btn-wrap{ justify-self:end; display:flex; align-items:center; gap:8px; }
+
+  /* ---------- MEMBERSHIP ---------- */
+  .membership{ padding:100px 0; background:var(--cream-dim); }
+  .tiers{ display:grid; grid-template-columns:repeat(3, 1fr); gap:24px; }
+  .tier{
+    background:var(--cream); border:1.5px solid var(--line-dark); border-radius:6px;
+    padding:34px 28px; position:relative; display:flex; flex-direction:column;
+    transition:transform .2s ease, box-shadow .2s ease;
+  }
+  .tier:hover{ transform:translateY(-6px); box-shadow:0 20px 40px rgba(4,27,63,0.1); }
+  .tier.featured{ border-color:var(--orange); background:var(--navy); color:var(--cream); }
+  .tier .tag{
+    position:absolute; top:-13px; right:24px;
+    background:var(--orange); color:var(--navy);
+    font-family:'Space Mono', monospace; font-size:10.5px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase;
+    padding:5px 12px; border-radius:20px;
+  }
+  .tier h3{ font-size:22px; font-weight:600; margin-bottom:6px; }
+  .tier.featured h3{ color:var(--cream); }
+  .tier .price{ font-family:'Fraunces', serif; font-size:38px; font-weight:600; margin:12px 0 4px; color:var(--royal); }
+  .tier.featured .price{ color:var(--orange); }
+  .tier .price sup{ font-size:14px; font-family:'Inter', sans-serif; font-weight:600; }
+  .tier .per{ font-size:12.5px; color:#5c6a80; margin-bottom:22px; }
+  .tier.featured .per{ color:rgba(246,241,228,0.6); }
+  .tier ul{ list-style:none; margin:0 0 28px; padding:0; flex:1; }
+  .tier li{
+    font-size:14px; padding:9px 0; border-top:1px solid var(--line-dark);
+    display:flex; gap:10px; color:#3a4a63;
+  }
+  .tier.featured li{ border-top:1px solid var(--line); color:rgba(246,241,228,0.85); }
+  .tier li::before{ content:"›"; color:var(--orange-deep); font-weight:700; }
+  .tier.featured li::before{ color:var(--orange); }
+  .tier .btn{ width:100%; justify-content:center; }
+
+  /* ---------- LEADERBOARD ---------- */
+  .leader{ padding:96px 0 110px; background:var(--cream); }
+  .board{
+    background:var(--navy); border-radius:6px; overflow:hidden; box-shadow:0 26px 60px rgba(4,27,63,0.18);
+  }
+  .board-head{
+    display:grid; grid-template-columns:60px 1fr 90px 90px;
+    padding:16px 24px; color:var(--orange);
+    font-family:'Space Mono', monospace; font-size:11px; letter-spacing:0.08em; text-transform:uppercase;
+    border-bottom:1px solid var(--line);
+  }
+  .board-row{
+    display:grid; grid-template-columns:60px 1fr 90px 90px; align-items:center;
+    padding:15px 24px; color:var(--cream); border-bottom:1px solid var(--line);
+    font-size:14.5px;
+  }
+  .board-row:last-child{ border-bottom:none; }
+  .board-row .pos{ font-family:'Fraunces', serif; font-weight:700; font-size:17px; color:var(--orange); }
+  .board-row.top .pos{ color:var(--orange); }
+  .board-row .name{ font-weight:600; }
+  .board-row .sub{ font-size:12px; color:rgba(246,241,228,0.55); margin-top:2px; }
+  .board-row .mono{ font-family:'Space Mono', monospace; text-align:center; color:rgba(246,241,228,0.85); }
+  .board-row .under{ color:#6FCF97; }
+
+  /* ---------- CTA BAND ---------- */
+  .cta-band{
+    background:linear-gradient(120deg, var(--orange) 0%, var(--orange-deep) 100%);
+    color:var(--navy); padding:70px 0;
+  }
+  .cta-inner{ display:flex; justify-content:space-between; align-items:center; gap:30px; flex-wrap:wrap; }
+  .cta-inner h2{ font-size:clamp(26px,3vw,38px); font-weight:600; max-width:520px; }
+  .cta-inner .btn-navy:hover{ background:#0a2a52; }
+
+  /* ---------- FOOTER ---------- */
+  footer{ background:var(--navy); color:rgba(246,241,228,0.7); padding:60px 0 30px; }
+  .foot-grid{ display:grid; grid-template-columns:1.4fr 1fr 1fr 1fr; gap:40px; padding-bottom:40px; border-bottom:1px solid var(--line); }
+  .foot-brand .brand{ margin-bottom:14px; }
+  .foot-grid p{ font-size:13.5px; line-height:1.6; max-width:280px; }
+  .foot-col h4{ color:var(--cream); font-size:13px; letter-spacing:0.06em; text-transform:uppercase; margin-bottom:16px; font-family:'Space Mono', monospace; }
+  .foot-col a{
+    display:flex; align-items:center; gap:0; font-size:14px; text-decoration:none;
+    color:rgba(246,241,228,0.7);
+    transition:color .2s ease, gap .2s ease, padding-left .2s ease;
+  }
+  .foot-link-wrap{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+  .foot-link-wrap .btn-tools{ flex:0 0 auto; }
+  .foot-link-edit, .foot-link-del{
+    background:rgba(246,241,228,0.12); border:1px solid var(--line); color:var(--cream);
+    width:22px; height:22px; border-radius:50%; font-size:10px; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; padding:0; flex:0 0 auto;
+  }
+  .foot-link-del:hover{ background:#c0392b; border-color:#c0392b; }
+  .foot-link-edit:hover{ background:var(--royal); border-color:var(--royal); }
+  .add-footlink-btn{
+    display:none; margin-top:6px; background:none; border:1.5px dashed var(--line);
+    color:rgba(246,241,228,0.7); padding:8px 14px; border-radius:6px; font-size:11.5px;
+    font-weight:700; letter-spacing:0.02em; text-transform:uppercase; cursor:pointer;
+  }
+  .add-footlink-btn:hover{ border-color:var(--orange); color:var(--orange); }
+  body.edit-active .add-footlink-btn{ display:inline-block; }
+  .foot-col a::before{
+    content:"→"; color:var(--orange); width:0; overflow:hidden;
+    opacity:0; transition:width .22s ease, opacity .22s ease, margin-right .22s ease;
+    margin-right:0;
+  }
+  .foot-col a:hover{ color:var(--orange); padding-left:2px; }
+  .foot-col a:hover::before{ width:14px; opacity:1; margin-right:6px; }
+  .foot-bottom{ display:flex; justify-content:space-between; padding-top:24px; font-size:12.5px; flex-wrap:wrap; gap:10px; }
+  .foot-bottom .mono{ letter-spacing:0.04em; }
+
+  /* ---------- RESPONSIVE ---------- */
+  @media (max-width:920px){
+    .hero-grid{ grid-template-columns:1fr; }
+    .ticket{ transform:none; max-width:420px; }
+    .about-grid{ grid-template-columns:1fr; }
+    .tiers{ grid-template-columns:1fr; }
+    .card-table-head{ display:none; }
+    .card-table-row{ grid-template-columns:1fr; gap:6px; padding:20px; }
+    .row-btn{ justify-self:start; margin-top:8px; }
+    .board-head{ grid-template-columns:50px 1fr 70px; }
+    .board-row{ grid-template-columns:50px 1fr 70px; }
+    .board-row .par-col{ display:none; }
+    .foot-grid{ grid-template-columns:1fr 1fr; }
+  }
+  @media (max-width:560px){
+    .foot-grid{ grid-template-columns:1fr; }
+    .hstat{ padding-right:0; margin-right:16px; }
+    #edit-toggle{
+      bottom:14px; right:14px; padding:11px 16px; font-size:12.5px;
+    }
+    #manage-sections-toggle{
+      bottom:70px; right:14px; padding:11px 16px; font-size:12.5px;
+    }
+    .save-toast{ bottom:126px; right:14px; left:14px; text-align:center; }
+    #sections-panel{
+      right:14px; left:14px; bottom:122px; width:auto; max-height:52vh;
+    }
+    #style-panel{
+      width:92vw; max-width:340px; padding:18px;
+    }
+    #edit-banner{ font-size:12.5px; padding:12px 10px; }
+    body.edit-active.edit-active{ padding-top:58px; }
+    .topbar-inner{ padding:12px 18px; }
+    .nav-toggle{ padding:7px 12px; font-size:13px; }
+  }
+
+  /* ---------- SHOP ---------- */
+  .shop{ padding:100px 0; background:var(--cream); }
+  .shop-grid{ display:grid; grid-template-columns:repeat(4, 1fr); gap:24px; }
+  .category-header{
+    grid-column:1/-1; display:flex; align-items:center; gap:12px;
+    padding:14px 18px; margin-top:6px; background:var(--navy); color:var(--cream);
+    border-radius:8px; cursor:pointer; user-select:none;
+  }
+  .category-header:first-child{ margin-top:0; }
+  .category-header .category-name{ font-family:'Fraunces', serif; font-size:18px; font-weight:600; flex:1; }
+  .category-header .category-toggle{ font-size:14px; transition:transform .2s ease; }
+  .category-header.collapsed .category-toggle{ transform:rotate(-90deg); }
+  .category-delete-btn{
+    display:none; background:rgba(246,241,228,0.12); border:1px solid var(--line); color:var(--cream);
+    padding:6px 12px; font-size:10.5px; font-weight:700; letter-spacing:0.02em; text-transform:uppercase;
+    border-radius:20px; cursor:pointer;
+  }
+  body.edit-active .category-delete-btn{ display:inline-block; }
+  .ball-card.cat-collapsed{ display:none; }
+  .ball-card{
+    background:var(--cream-dim); border:1.5px solid var(--line-dark); border-radius:8px;
+    overflow:hidden; display:flex; flex-direction:column;
+    transition:transform .2s ease, box-shadow .2s ease;
+  }
+  .ball-card:hover{ transform:translateY(-6px); box-shadow:0 20px 40px rgba(4,27,63,0.12); }
+  .ball-photo{
+    aspect-ratio:1/1; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(circle at 50% 38%, #ffffff 0%, #eef1f5 55%, #dfe4ea 100%);
+    position:relative;
+  }
+  .ball-photo svg{ width:58%; height:58%; }
+  .grade-badge{
+    position:absolute; top:12px; left:12px;
+    font-family:'Space Mono', monospace; font-size:10.5px; font-weight:700; letter-spacing:0.05em;
+    padding:5px 10px; border-radius:20px; text-transform:uppercase;
+    background:var(--navy); color:var(--cream);
+  }
+  .grade-mint{ background:var(--royal); }
+  .grade-great{ background:var(--orange-deep); }
+  .grade-practice{ background:#6b7789; }
+  .ball-info{ padding:20px 20px 22px; display:flex; flex-direction:column; flex:1; }
+  .ball-info .brand{ font-family:'Space Mono', monospace; font-size:11px; letter-spacing:0.08em; text-transform:uppercase; color:var(--royal); }
+  .ball-info h3{ font-family:'Fraunces', serif; font-size:19px; font-weight:600; color:var(--navy); margin:6px 0 8px; }
+  .ball-info .meta{ font-size:12.5px; color:#5c6a80; margin-bottom:14px; }
+  .ball-info .price-row{ display:flex; align-items:baseline; justify-content:space-between; margin-top:auto; padding-top:10px; border-top:1px solid var(--line-dark); }
+  .ball-info .price{ font-family:'Fraunces', serif; font-size:22px; font-weight:600; color:var(--orange-deep); }
+  .ball-info .qty{ font-size:11.5px; color:#5c6a80; font-family:'Space Mono', monospace; }
+  .buy-btn{
+    margin-top:14px; width:100%; text-align:center; justify-content:center;
+    padding:11px 16px; font-size:12.5px;
+  }
+  .buy-btn-wrap{ width:100%; margin-top:0; display:flex; flex-direction:column; }
+  .buy-btn-wrap .buy-btn{ margin-top:14px; }
+  .buy-btn-wrap .btn-tools{ flex-direction:column; gap:6px; margin-top:8px; align-items:stretch; }
+  body.edit-active .buy-btn-wrap .btn-tools{ display:flex; }
+  .buy-btn-wrap .btn-link-edit, .buy-btn-wrap .btn-del{
+    width:100%; height:auto; border-radius:2px; font-size:11px; font-weight:700;
+    letter-spacing:0.03em; text-transform:uppercase; padding:8px 16px; text-align:center;
+  }
+  .buy-btn-wrap .btn-link-edit{ background:transparent; border:1.5px solid var(--royal); color:var(--royal); }
+  .buy-btn-wrap .btn-del.buy-btn-del{ background:transparent; border:1.5px solid #c0392b; color:#c0392b; }
+  .remove-listing{
+    display:none; margin-top:8px; width:100%; text-align:center;
+    background:transparent; border:1.5px solid #c0392b; color:#c0392b;
+    padding:8px 16px; font-size:11.5px; font-weight:700; letter-spacing:0.03em; text-transform:uppercase;
+    border-radius:2px; cursor:pointer;
+  }
+  body.edit-active .remove-listing{ display:block; }
+  body.edit-active .add-listing-btn-visible{ display:inline-flex !important; }
+  .shop-note{
+    margin-top:36px; padding:16px 20px; background:var(--cream-dim);
+    border:1.5px dashed var(--royal); border-radius:6px;
+    font-size:13px; color:#3a4a63; line-height:1.6;
+  }
+  .shop-note strong{ color:var(--navy); }
+  @media (max-width:920px){
+    .shop-grid{ grid-template-columns:repeat(2, 1fr); }
+  }
+  @media (max-width:560px){
+    .shop-grid{ grid-template-columns:1fr; }
+  }
+
+  /* ---------- EDIT MODE ---------- */
+  #edit-toggle{
+    position:fixed; bottom:22px; right:22px; z-index:9999;
+    display:flex; align-items:center; gap:9px;
+    background:var(--navy); color:var(--cream);
+    border:2px solid var(--orange);
+    padding:13px 20px; border-radius:30px;
+    font-family:'Inter', sans-serif; font-weight:700; font-size:13.5px; letter-spacing:0.02em;
+    cursor:pointer; box-shadow:0 12px 30px rgba(0,0,0,0.3);
+    transition:transform .15s ease, background .15s ease;
+  }
+  #edit-toggle:hover{ transform:translateY(-2px); background:#08284f; }
+  #edit-toggle.active{ background:var(--orange); color:var(--navy); border-color:var(--navy); box-shadow:0 0 0 4px rgba(255,106,19,0.35), 0 12px 30px rgba(0,0,0,0.3); }
+  #edit-toggle .dot{ width:8px; height:8px; border-radius:50%; background:var(--orange); }
+  #edit-toggle.active .dot{ background:var(--navy); animation:pulse 1.2s infinite; }
+  @keyframes pulse{ 0%,100%{ opacity:1; } 50%{ opacity:0.3; } }
+
+  #edit-banner{
+    display:none; position:fixed; top:0; left:0; right:0; z-index:9998;
+    background:var(--orange); color:var(--navy);
+    text-align:center; padding:14px 16px; font-size:14.5px; font-weight:800;
+    font-family:'Inter', sans-serif; letter-spacing:0.01em;
+    border-bottom:3px solid var(--navy);
+    box-shadow:0 4px 18px rgba(0,0,0,0.25);
+  }
+  #edit-banner.show{ display:block; }
+  body.edit-active{ padding-top:46px; }
+  #edit-mode-frame{
+    display:none; position:fixed; inset:0; z-index:9997; pointer-events:none;
+    outline:6px solid var(--orange); outline-offset:-6px;
+  }
+  body.edit-active #edit-mode-frame{ display:block; }
+
+  .editable{ transition:outline .12s ease, background .12s ease; border-radius:3px; }
+  body.edit-active .editable{
+    outline:1.5px dashed rgba(255,106,19,0.55);
+    outline-offset:3px;
+    cursor:text;
+  }
+  body.edit-active .editable:hover{ background:rgba(255,106,19,0.08); }
+  body.edit-active .editable:focus{
+    outline:2px solid var(--orange);
+    background:rgba(255,106,19,0.12);
+  }
+
+  .editable-img{ position:relative; }
+  body.edit-active .editable-img{ cursor:pointer; outline:1.5px dashed rgba(255,106,19,0.55); outline-offset:2px; }
+  body.edit-active .editable-img:hover{ outline-color:var(--orange); }
+  .img-upload-hint{
+    display:none; position:absolute; inset:0; align-items:center; justify-content:center;
+    background:rgba(4,27,63,0.72); color:var(--cream);
+    font-family:'Inter', sans-serif; font-size:11px; font-weight:700; text-align:center; padding:6px;
+    letter-spacing:0.03em; text-transform:uppercase; border-radius:inherit;
+  }
+  body.edit-active .editable-img:hover .img-upload-hint{ display:flex; }
+  .save-toast{
+    position:fixed; bottom:80px; right:22px; z-index:9999;
+    background:var(--navy); color:var(--cream);
+    padding:10px 16px; border-radius:6px; font-size:13px;
+    font-family:'Inter', sans-serif; border-left:3px solid var(--orange);
+    opacity:0; transform:translateY(6px); transition:opacity .2s ease, transform .2s ease;
+    pointer-events:none;
+  }
+  .save-toast.show{ opacity:1; transform:translateY(0); }
+
+  /* ---------- SECTION MANAGER ---------- */
+  #manage-sections-toggle{
+    display:none; position:fixed; bottom:22px; right:190px; z-index:9999;
+    align-items:center; gap:9px;
+    background:var(--royal); color:var(--cream); border:2px solid var(--navy);
+    padding:13px 20px; border-radius:30px;
+    font-family:'Inter', sans-serif; font-weight:700; font-size:13.5px;
+    cursor:pointer; box-shadow:0 12px 30px rgba(0,0,0,0.3);
+  }
+  body.edit-active #manage-sections-toggle{ display:inline-flex; }
+
+  #sections-panel{
+    display:none; position:fixed; bottom:78px; right:190px; z-index:9999;
+    width:280px; max-height:60vh; overflow-y:auto;
+    background:var(--cream); color:var(--ink); border-radius:10px;
+    box-shadow:0 24px 50px rgba(0,0,0,0.4); border:1.5px solid var(--line-dark);
+    padding:18px 18px 14px;
+  }
+  #sections-panel.open{ display:block; }
+  #sections-panel h4{
+    font-family:'Space Mono', monospace; font-size:11px; text-transform:uppercase; letter-spacing:0.06em;
+    color:var(--royal); margin:0 0 12px;
+  }
+  .section-row{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:8px 0; border-top:1px solid var(--line-dark); font-size:13.5px;
+  }
+  .section-row:first-of-type{ border-top:none; }
+  .section-row label{ display:flex; align-items:center; gap:8px; cursor:pointer; }
+  .section-row input[type="checkbox"]{ width:15px; height:15px; accent-color:var(--orange-deep); }
+  .section-delete-btn{
+    background:none; border:none; cursor:pointer; font-size:14px;
+    padding:2px 6px; border-radius:4px; opacity:0.55; transition:opacity .15s ease, background .15s ease;
+  }
+  .section-delete-btn:hover{ opacity:1; background:rgba(217,84,10,0.12); }
+  .section-row-tools{ display:flex; align-items:center; gap:2px; }
+  .section-move-btn{
+    background:none; border:none; cursor:pointer; font-size:11px;
+    padding:2px 5px; border-radius:4px; opacity:0.55; color:var(--royal);
+    transition:opacity .15s ease, background .15s ease;
+  }
+  .section-move-btn:hover{ opacity:1; background:rgba(20,66,143,0.12); }
+  .section-move-btn:disabled{ opacity:0.2; cursor:default; }
+  .section-move-btn:disabled:hover{ background:none; }
+  .btn-wrap{ display:inline-flex; align-items:center; gap:8px; }
+  .added-buttons-row{ display:flex; flex-wrap:wrap; gap:14px; padding:8px 28px 28px; justify-content:flex-start; }
+  .btn-tools{ display:none; align-items:center; gap:5px; }
+  body.edit-active .btn-tools{ display:inline-flex; }
+  .btn-link-edit, .btn-del{
+    background:rgba(4,27,63,0.08); border:1px solid var(--line-dark); color:var(--navy);
+    width:24px; height:24px; border-radius:50%; font-size:11px; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; padding:0; flex:0 0 auto;
+  }
+  .cta-band .btn-link-edit, .cta-band .btn-del{ background:rgba(4,27,63,0.15); color:var(--navy); border-color:rgba(4,27,63,0.3); }
+  .events .btn-link-edit, .events .btn-del{ background:rgba(246,241,228,0.15); color:var(--cream); border-color:var(--line); }
+  .hero .btn-link-edit, .hero .btn-del{ background:rgba(246,241,228,0.15); color:var(--cream); border-color:var(--line); }
+  .btn-del:hover{ background:#c0392b; border-color:#c0392b; color:#fff; }
+  .btn-link-edit:hover{ background:var(--royal); border-color:var(--royal); color:#fff; }
+  #style-presets{ display:flex; flex-wrap:wrap; gap:10px; }
+  .style-preset-swatch{
+    width:34px; height:34px; border-radius:50%; cursor:pointer;
+    border:2px solid var(--line-dark); padding:0;
+    transition:transform .12s ease, border-color .12s ease;
+  }
+  .style-preset-swatch:hover{ transform:scale(1.1); border-color:var(--orange-deep); }
+  .style-preset-swatch.active{ border-color:var(--orange-deep); box-shadow:0 0 0 2px rgba(217,84,10,0.25); }
+  #add-custom-section-btn{
+    width:100%; margin-top:14px; justify-content:center;
+    font-size:12px; padding:10px 14px;
+  }
+  .custom-section{ padding:80px 0; background:var(--cream-dim); position:relative; }
+  .custom-section .wrap{ max-width:760px; }
+  .custom-section h2{ font-size:clamp(26px,3.2vw,36px); font-weight:600; color:var(--navy); margin-bottom:14px; }
+  .custom-section p{ font-size:15.5px; line-height:1.7; color:#3a4a63; }
+  .remove-section-btn{
+    display:none; position:absolute; top:18px; right:28px;
+    background:var(--cream); border:1.5px solid #c0392b; color:#c0392b;
+    padding:7px 14px; border-radius:20px; font-size:11px; font-weight:700;
+    letter-spacing:0.03em; text-transform:uppercase; cursor:pointer;
+  }
+  body.edit-active .remove-section-btn{ display:inline-block; }
+
+  .style-section-btn{
+    display:none; position:absolute; top:18px; right:180px;
+    background:var(--cream); border:1.5px solid var(--royal); color:var(--royal);
+    padding:7px 14px; border-radius:20px; font-size:11px; font-weight:700;
+    letter-spacing:0.03em; text-transform:uppercase; cursor:pointer;
+  }
+  body.edit-active .style-section-btn{ display:inline-block; }
+  .add-btn-btn{
+    display:none; position:absolute; top:18px; right:305px;
+    background:var(--cream); border:1.5px solid var(--orange-deep); color:var(--orange-deep);
+    padding:7px 14px; border-radius:20px; font-size:11px; font-weight:700;
+    letter-spacing:0.03em; text-transform:uppercase; cursor:pointer; z-index:5;
+  }
+  body.edit-active .add-btn-btn{ display:inline-block; }
+  @media (max-width:920px){
+    .remove-section-btn, .style-section-btn, .add-btn-btn{
+      position:static; margin:4px 6px 0 0;
+    }
+    body.edit-active .remove-section-btn, body.edit-active .style-section-btn, body.edit-active .add-btn-btn{
+      display:inline-block;
+    }
+  }
+  .add-image-btn, .add-album-btn, .add-video-btn{
+    display:none; justify-content:center;
+    font-size:11.5px; padding:9px 16px;
+  }
+  body.edit-active .add-image-btn, body.edit-active .add-album-btn, body.edit-active .add-video-btn{ display:inline-flex; }
+  .add-media-row{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin:22px auto 0; width:100%; }
+  .inline-image-block{
+    width:100%; max-width:420px; margin:18px auto 0; aspect-ratio:16/9;
+    border-radius:8px; background:linear-gradient(135deg, #dfe4ea, #eef1f5);
+    display:flex; align-items:center; justify-content:center; position:relative;
+    background-size:cover; background-position:center;
+  }
+  .inline-video-block{
+    width:100%; max-width:560px; margin:18px auto 0; aspect-ratio:16/9;
+    border-radius:8px; background:#0b1b33;
+    position:relative; overflow:hidden;
+  }
+  .inline-video-block iframe, .inline-video-block video{
+    width:100%; height:100%; display:block; border:none;
+  }
+  .remove-image-btn, .remove-video-btn{
+    display:none; position:absolute; top:8px; right:8px;
+    background:rgba(4,27,63,0.85); color:var(--cream); border:none;
+    width:24px; height:24px; border-radius:50%; font-size:14px; line-height:1; cursor:pointer; z-index:2;
+  }
+  body.edit-active .remove-image-btn, body.edit-active .remove-video-btn{ display:block; }
+  .add-image-slot.album-grid{ display:flex; flex-wrap:wrap; gap:14px; align-items:flex-start; }
+  .add-image-slot.album-grid .inline-image-block{
+    width:calc(33.333% - 10px); max-width:none; margin:0; aspect-ratio:1/1;
+  }
+  .add-image-slot.album-grid .add-media-row{ flex-basis:100%; margin:12px auto 0; }
+  @media (max-width:560px){
+    .add-image-slot.album-grid .inline-image-block{ width:calc(50% - 7px); }
+  }
+
+  /* ---------- STYLE PANEL ---------- */
+  #style-panel{
+    display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+    z-index:10000; width:300px;
+    background:var(--cream); color:var(--ink); border-radius:10px;
+    box-shadow:0 30px 70px rgba(0,0,0,0.45); border:1.5px solid var(--line-dark);
+    padding:22px;
+  }
+  #style-panel.open{ display:block; }
+  #style-panel h4{
+    font-family:'Space Mono', monospace; font-size:11px; text-transform:uppercase; letter-spacing:0.06em;
+    color:var(--royal); margin:0 0 16px;
+  }
+  .style-row{ margin-bottom:14px; }
+  .style-row label{ display:block; font-size:12.5px; font-weight:600; margin-bottom:6px; color:#3a4a63; }
+  .style-row input[type="color"]{ width:100%; height:36px; border:1.5px solid var(--line-dark); border-radius:6px; cursor:pointer; background:none; }
+  .style-row select{
+    width:100%; padding:9px 10px; border-radius:6px; border:1.5px solid var(--line-dark);
+    font-family:'Inter', sans-serif; font-size:13px; background:var(--cream);
+  }
+  .style-row.checkbox-row{ display:flex; align-items:center; gap:8px; }
+  .style-row.checkbox-row label{ margin:0; }
+  .style-actions{ display:flex; gap:10px; margin-top:18px; }
+  .style-actions .btn{ flex:1; justify-content:center; font-size:12px; padding:10px; }
+  #style-panel-overlay{
+    display:none; position:fixed; inset:0; background:rgba(4,27,63,0.5); z-index:9999;
+  }
+  #style-panel-overlay.open{ display:block; }
+
+  @keyframes fadeInUp{ from{ opacity:0; transform:translateY(24px); } to{ opacity:1; transform:translateY(0); } }
+  @keyframes fadeIn{ from{ opacity:0; } to{ opacity:1; } }
+  .anim-ready{ opacity:0; }
+  .anim-fadeup.anim-in{ animation:fadeInUp .7s ease forwards; }
+  .anim-fade.anim-in{ animation:fadeIn .8s ease forwards; }
+
+  /* ---------- ADMIN LINK / LOGIN / THEME / PRICE (added) ---------- */
+  .foot-admin{ text-align:right; padding-top:10px; }
+  .foot-admin a{ font-family:'Space Mono', monospace; font-size:11px; letter-spacing:0.06em; color:rgba(246,241,228,0.38); text-decoration:none; }
+  .foot-admin a:hover{ color:var(--orange); }
+  #edit-toggle{ display:none; }
+  body.edit-active #edit-toggle{ display:flex; }
+  .price-edit{ border-radius:3px; }
+  body.edit-active .price-edit{ outline:1.5px dashed rgba(255,106,19,0.55); outline-offset:3px; cursor:text; display:inline-block; min-width:0.6em; }
+  body.edit-active .price-edit:hover{ background:rgba(255,106,19,0.08); }
+  body.edit-active .price-edit:focus{ outline:2px solid var(--orange); background:rgba(255,106,19,0.12); }
+  #publish-status{ display:block; font-size:12px; font-weight:700; margin-top:4px; }
+  #publish-status[data-kind="err"]{ color:#7a0f0f; }
+  #admin-modal{ display:none; position:fixed; inset:0; z-index:10001; background:rgba(4,27,63,0.6); align-items:center; justify-content:center; padding:16px; }
+  #admin-modal.open{ display:flex; }
+  .admin-modal-card{ background:var(--cream); color:var(--ink); width:100%; max-width:360px; border-radius:10px; padding:24px; box-shadow:0 30px 70px rgba(0,0,0,0.45); border:1.5px solid var(--line-dark); }
+  .admin-modal-card h3{ font-size:22px; margin:0 0 16px; }
+  .admin-field{ margin-bottom:14px; }
+  .admin-field label{ display:block; font-size:12.5px; font-weight:600; margin-bottom:6px; color:#3a4a63; }
+  .admin-field input{ width:100%; padding:10px 12px; border-radius:6px; border:1.5px solid var(--line-dark); font-family:'Inter', sans-serif; font-size:14px; background:#fff; }
+  #admin-msg{ font-size:12.5px; min-height:18px; margin:0 0 12px; color:#3a4a63; }
+  #admin-msg.err{ color:#c0392b; font-weight:600; }
+  .admin-actions{ display:flex; gap:10px; }
+  .admin-actions .btn{ flex:1; justify-content:center; font-size:12px; padding:10px; }
+  .theme-swatches{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+  .theme-swatch{ width:30px; height:30px; border-radius:50%; border:2px solid var(--line-dark); cursor:pointer; padding:0; transition:transform .12s ease; }
+  .theme-swatch:hover{ transform:scale(1.1); border-color:var(--orange-deep); }
+  .theme-hint{ font-size:11.5px; line-height:1.45; color:#5c6a80; margin:0 0 12px; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-inner">
+    <a href="#top" class="brand">
+      <span class="brand-mark editable-img" data-img-role="logo" title="Click to upload a new logo"><span class="img-upload-hint">Click to<br>upload logo</span></span>
+      <span class="brand-text">
+        <span class="t1">Titan Golf Club</span><br>
+        <span class="t2">Cal State Fullerton</span>
+      </span>
+    </a>
+    <nav class="primary" id="primary-nav" aria-label="Primary">
+      <div class="nav-link-item" data-nav-id="nav-about"><a href="#about">About</a><span class="nav-item-tools"><button type="button" class="nav-link-edit" data-nav-id="nav-about" title="Edit link URL">🔗</button><button type="button" class="nav-link-del" data-nav-id="nav-about" title="Delete this link">✕</button></span></div>
+      <div class="nav-link-item" data-nav-id="nav-events"><a href="#events">Tee Times</a><span class="nav-item-tools"><button type="button" class="nav-link-edit" data-nav-id="nav-events" title="Edit link URL">🔗</button><button type="button" class="nav-link-del" data-nav-id="nav-events" title="Delete this link">✕</button></span></div>
+      <div class="nav-link-item" data-nav-id="nav-shop"><a href="#shop">Shop Balls</a><span class="nav-item-tools"><button type="button" class="nav-link-edit" data-nav-id="nav-shop" title="Edit link URL">🔗</button><button type="button" class="nav-link-del" data-nav-id="nav-shop" title="Delete this link">✕</button></span></div>
+      <div class="nav-link-item" data-nav-id="nav-membership"><a href="#membership">Membership</a><span class="nav-item-tools"><button type="button" class="nav-link-edit" data-nav-id="nav-membership" title="Edit link URL">🔗</button><button type="button" class="nav-link-del" data-nav-id="nav-membership" title="Delete this link">✕</button></span></div>
+      <div class="nav-link-item" data-nav-id="nav-leaderboard"><a href="#leaderboard">Leaderboard</a><span class="nav-item-tools"><button type="button" class="nav-link-edit" data-nav-id="nav-leaderboard" title="Edit link URL">🔗</button><button type="button" class="nav-link-del" data-nav-id="nav-leaderboard" title="Delete this link">✕</button></span></div>
+      <div class="nav-link-item" data-nav-id="nav-join"><a href="#join" class="btn btn-orange">Join the Club</a><span class="nav-item-tools"><button type="button" class="nav-link-edit" data-nav-id="nav-join" title="Edit link URL">🔗</button><button type="button" class="nav-link-del" data-nav-id="nav-join" title="Delete this link">✕</button></span></div>
+      <div id="nav-custom-anchor"></div>
+      <button type="button" id="add-nav-link-btn" class="btn btn-outline">+ Add Link</button>
+    </nav>
+    <button class="nav-toggle" id="nav-toggle-btn" aria-label="Menu" aria-expanded="false">☰ Menu</button>
+  </div>
+</div>
+
+<div id="nav-overlay"></div>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="hero-grid">
+      <div>
+        <div class="eyebrow">Est. 2019 · ASI Registered Org</div>
+        <h1><span class="editable">Where Titans</span><br><span class="editable">tee off </span><em class="editable">together.</em></h1>
+        <p class="lede">A student-run golf community at CSUF for every handicap — from first-timers borrowing a 7-iron to varsity-adjacent grinders. Weekly rounds, budget-friendly clinics, and a clubhouse full of fellow Titans.</p>
+        <div class="hero-ctas">
+          <span class="btn-wrap" data-btn-id="hero-join"><a href="#join" class="btn btn-orange">Become a Member — $25/sem</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="hero-join" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="hero-join" title="Delete this button">✕</button></span></span>
+          <span class="btn-wrap" data-btn-id="hero-events"><a href="#events" class="btn btn-outline">See Upcoming Tee Times</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="hero-events" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="hero-events" title="Delete this button">✕</button></span></span>
+        </div>
+        <div class="hero-stats">
+          <div class="hstat"><div class="num">180+</div><div class="lab">Active Members</div></div>
+          <div class="hstat"><div class="num">24</div><div class="lab">Rounds / Semester</div></div>
+          <div class="hstat"><div class="num">$25</div><div class="lab">Dues, All Season</div></div>
+          <div class="hstat"><div class="num">6</div><div class="lab">Partner Courses</div></div>
+        </div>
+      </div>
+
+      <div class="ticket" role="img" aria-label="Sample scorecard showing Titan Golf Club branding">
+        <div class="ticket-head">
+          <div>
+            <div class="club">Titan Golf Club</div>
+            <div class="sub">Weekly Scramble · Card No. 118</div>
+          </div>
+          <div class="badge">CSUF</div>
+        </div>
+        <div class="score-row header">
+          <span class="hole-name">Player</span><span>Out</span><span>In</span><span>+/-</span>
+        </div>
+        <div class="score-row"><span class="hole-name">J. Alvarez</span><span>38</span><span>36</span><span class="to-par">+2</span></div>
+        <div class="score-row"><span class="hole-name">M. Chen</span><span>40</span><span>39</span><span class="to-par">+7</span></div>
+        <div class="score-row"><span class="hole-name">R. Okafor</span><span>35</span><span>34</span><span class="to-par">−3</span></div>
+        <div class="score-row"><span class="hole-name">S. Patel</span><span>41</span><span>40</span><span class="to-par">+9</span></div>
+        <div class="ticket-foot">
+          <div class="total">Course: Fullerton Golf Course · Par 70</div>
+          <div class="stamp">Signed ✓</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="marquee" aria-hidden="true">
+  <div class="marquee-track">
+    <span>WEEKLY SCRAMBLE — WEDNESDAYS 3:30PM</span>
+    <span>BEGINNER CLINICS EVERY OTHER FRIDAY</span>
+    <span>MEMBER DISCOUNT AT FULLERTON GOLF COURSE</span>
+    <span>SOCGA COLLEGIATE INVITE — SPRING</span>
+    <span>WEEKLY SCRAMBLE — WEDNESDAYS 3:30PM</span>
+    <span>BEGINNER CLINICS EVERY OTHER FRIDAY</span>
+    <span>MEMBER DISCOUNT AT FULLERTON GOLF COURSE</span>
+    <span>SOCGA COLLEGIATE INVITE — SPRING</span>
+  </div>
+</div>
+
+<section class="about" id="about"><button type="button" class="remove-section-btn" data-section="about">Delete Section</button><button type="button" class="style-section-btn" data-section="about">🎨 Style</button><button type="button" class="add-btn-btn" data-section="about">+ Add Button</button>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">Why Titan Golf</div>
+      <h2>Golf, without the country-club price tag.</h2>
+      <p>We exist so any Titan can pick up a club — loaner sets, group-rate tee times, and a community that teaches instead of judges.</p>
+    </div>
+    <div class="about-grid">
+      <div class="about-card">
+        <div class="idx">Front Nine</div>
+        <h3>Loaner Clubs, No Gatekeeping</h3>
+        <p>Don't own a set? We keep a rotating equipment closet of donated clubs so cost is never the reason you sit out a round.</p>
+      </div>
+      <div class="about-card">
+        <div class="idx">Middle Nine</div>
+        <h3>Clinics Run by Real Coaches</h3>
+        <p>Twice-monthly clinics with the CSUF golf coaching staff cover the short game, swing mechanics, and course etiquette.</p>
+      </div>
+      <div class="about-card">
+        <div class="idx">Back Nine</div>
+        <h3>Group Rates at Local Courses</h3>
+        <p>Our partnerships with Fullerton, Coyote Hills, and Yorba Linda courses cut standard green fees roughly in half for members.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap"><div class="add-image-slot" data-section="about"><div class="add-media-row"><button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="about">+ Add Photo</button><button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="about">+ Add Photo Album</button><button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="about">+ Add Video</button></div></div></div>
+</section>
+
+<section class="events" id="events"><button type="button" class="remove-section-btn" data-section="events">Delete Section</button><button type="button" class="style-section-btn" data-section="events">🎨 Style</button><button type="button" class="add-btn-btn" data-section="events">+ Add Button</button>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">This Month</div>
+      <h2>Upcoming tee times</h2>
+      <p>Reserve a spot in a group round or clinic. Members get priority booking 48 hours before the general sign-up opens.</p>
+    </div>
+
+    <div class="card-table">
+      <div class="card-table-head">
+        <span>Event</span><span>Course</span><span>Date</span><span>Time</span><span>Status</span><span></span>
+      </div>
+
+      <div class="card-table-body" id="events-list">
+      <div class="card-table-row">
+        <span class="event-name">Wednesday Scramble</span>
+        <span class="mono">Fullerton Golf Course</span>
+        <span class="mono">Aug 20</span>
+        <span class="mono">3:30 PM</span>
+        <span class="status-pill status-open">Open</span>
+        <span class="btn-wrap row-btn-wrap" data-btn-id="teetime-1"><a href="#join" class="row-btn">Reserve →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="teetime-1" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="teetime-1" title="Delete this button">✕</button></span></span>
+        <button type="button" class="remove-event-btn" title="Delete this event">✕ Delete Event</button>
+      </div>
+
+      <div class="card-table-row">
+        <span class="event-name">Beginner Clinic — Short Game</span>
+        <span class="mono">Coyote Hills GC</span>
+        <span class="mono">Aug 22</span>
+        <span class="mono">10:00 AM</span>
+        <span class="status-pill status-fewleft">3 Spots Left</span>
+        <span class="btn-wrap row-btn-wrap" data-btn-id="teetime-2"><a href="#join" class="row-btn">Reserve →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="teetime-2" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="teetime-2" title="Delete this button">✕</button></span></span>
+        <button type="button" class="remove-event-btn" title="Delete this event">✕ Delete Event</button>
+      </div>
+
+      <div class="card-table-row">
+        <span class="event-name">Titans vs. Anteaters Social Match</span>
+        <span class="mono">Yorba Linda CC</span>
+        <span class="mono">Aug 29</span>
+        <span class="mono">1:00 PM</span>
+        <span class="status-pill status-open">Open</span>
+        <span class="btn-wrap row-btn-wrap" data-btn-id="teetime-3"><a href="#join" class="row-btn">Reserve →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="teetime-3" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="teetime-3" title="Delete this button">✕</button></span></span>
+        <button type="button" class="remove-event-btn" title="Delete this event">✕ Delete Event</button>
+      </div>
+
+      <div class="card-table-row">
+        <span class="event-name">Night Golf & Glow Balls</span>
+        <span class="mono">Fullerton Golf Course</span>
+        <span class="mono">Sep 5</span>
+        <span class="mono">7:00 PM</span>
+        <span class="status-pill status-full">Waitlist</span>
+        <span class="btn-wrap row-btn-wrap" data-btn-id="teetime-4"><a href="#join" class="row-btn">Join Waitlist →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="teetime-4" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="teetime-4" title="Delete this button">✕</button></span></span>
+        <button type="button" class="remove-event-btn" title="Delete this event">✕ Delete Event</button>
+      </div>
+
+      <div class="card-table-row">
+        <span class="event-name">SoCGA Collegiate Invite — Watch Party</span>
+        <span class="mono">TSU Ballroom</span>
+        <span class="mono">Sep 12</span>
+        <span class="mono">6:00 PM</span>
+        <span class="status-pill status-open">Open</span>
+        <span class="btn-wrap row-btn-wrap" data-btn-id="teetime-5"><a href="#join" class="row-btn">Reserve →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="teetime-5" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="teetime-5" title="Delete this button">✕</button></span></span>
+        <button type="button" class="remove-event-btn" title="Delete this event">✕ Delete Event</button>
+      </div>
+      </div>
+
+      <button type="button" id="add-event-btn" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy); margin:20px 22px 4px; display:none;">+ Add Event</button>
+    </div>
+  </div>
+
+  <div class="wrap"><div class="add-image-slot" data-section="events"><div class="add-media-row"><button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="events">+ Add Photo</button><button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="events">+ Add Photo Album</button><button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="events">+ Add Video</button></div></div></div>
+</section>
+
+<section class="shop" id="shop"><button type="button" class="remove-section-btn" data-section="shop">Delete Section</button><button type="button" class="style-section-btn" data-section="shop">🎨 Style</button><button type="button" class="add-btn-btn" data-section="shop">+ Add Button</button>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">Titan Ball Bin</div>
+      <h2>Pre-loved golf balls, priced to play.</h2>
+      <p>Hand-inspected and graded before listing. All proceeds help fund club equipment and clinic costs. Checkout is handled securely through Stripe.</p>
+    </div>
+
+    <div class="shop-grid">
+
+      <div class="ball-card">
+        <div class="ball-photo editable-img" data-img-role="product"><span class="img-upload-hint">Click to<br>upload photo</span>
+          <span class="grade-badge grade-mint">Mint</span>
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <defs>
+              <radialGradient id="g1" cx="35%" cy="30%" r="75%">
+                <stop offset="0%" stop-color="#ffffff"/>
+                <stop offset="60%" stop-color="#f2f4f7"/>
+                <stop offset="100%" stop-color="#c9d0da"/>
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="44" fill="url(#g1)" stroke="#c3cad4" stroke-width="1"/>
+            <g fill="#d7dde5">
+              <circle cx="34" cy="30" r="2.6"/><circle cx="48" cy="26" r="2.6"/><circle cx="62" cy="30" r="2.6"/>
+              <circle cx="26" cy="42" r="2.6"/><circle cx="40" cy="40" r="2.6"/><circle cx="54" cy="40" r="2.6"/><circle cx="68" cy="42" r="2.6"/>
+              <circle cx="32" cy="54" r="2.6"/><circle cx="46" cy="54" r="2.6"/><circle cx="60" cy="54" r="2.6"/><circle cx="72" cy="54" r="2.6"/>
+              <circle cx="26" cy="66" r="2.6"/><circle cx="40" cy="68" r="2.6"/><circle cx="54" cy="68" r="2.6"/><circle cx="68" cy="66" r="2.6"/>
+              <circle cx="34" cy="78" r="2.6"/><circle cx="48" cy="80" r="2.6"/><circle cx="62" cy="78" r="2.6"/>
+            </g>
+          </svg>
+        </div>
+        <div class="ball-info">
+          <div class="brand">Titleist</div>
+          <h3>Pro V1 — Dozen</h3>
+          <div class="meta">Grade AAAA · Minimal scuffing, no scratches</div>
+          <div class="price-row"><span class="price">$18</span><span class="qty">6 dozen left</span></div>
+          <!-- Replace this href with your real Stripe Payment Link -->
+          <span class="btn-wrap buy-btn-wrap" data-btn-id="buy-1"><a href="https://buy.stripe.com/REPLACE_WITH_YOUR_LINK" class="btn btn-orange buy-btn" target="_blank" rel="noopener">Buy Now</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="buy-1" title="Set your real Stripe link">🔗 Set Link</button><button type="button" class="btn-del buy-btn-del" data-btn-id="buy-1" title="Remove just the Buy Now button">✕ Remove Buy Now</button></span></span>
+          <button type="button" class="remove-listing">Remove Listing</button>
+        </div>
+      </div>
+
+      <div class="ball-card">
+        <div class="ball-photo editable-img" data-img-role="product"><span class="img-upload-hint">Click to<br>upload photo</span>
+          <span class="grade-badge grade-mint">Mint</span>
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle cx="50" cy="50" r="44" fill="url(#g1)" stroke="#c3cad4" stroke-width="1"/>
+            <g fill="#d7dde5">
+              <circle cx="34" cy="30" r="2.6"/><circle cx="48" cy="26" r="2.6"/><circle cx="62" cy="30" r="2.6"/>
+              <circle cx="26" cy="42" r="2.6"/><circle cx="40" cy="40" r="2.6"/><circle cx="54" cy="40" r="2.6"/><circle cx="68" cy="42" r="2.6"/>
+              <circle cx="32" cy="54" r="2.6"/><circle cx="46" cy="54" r="2.6"/><circle cx="60" cy="54" r="2.6"/><circle cx="72" cy="54" r="2.6"/>
+              <circle cx="26" cy="66" r="2.6"/><circle cx="40" cy="68" r="2.6"/><circle cx="54" cy="68" r="2.6"/><circle cx="68" cy="66" r="2.6"/>
+              <circle cx="34" cy="78" r="2.6"/><circle cx="48" cy="80" r="2.6"/><circle cx="62" cy="78" r="2.6"/>
+            </g>
+          </svg>
+        </div>
+        <div class="ball-info">
+          <div class="brand">Callaway</div>
+          <h3>Chrome Soft — Dozen</h3>
+          <div class="meta">Grade AAAA · Light logo wear only</div>
+          <div class="price-row"><span class="price">$14</span><span class="qty">4 dozen left</span></div>
+          <span class="btn-wrap buy-btn-wrap" data-btn-id="buy-2"><a href="https://buy.stripe.com/REPLACE_WITH_YOUR_LINK" class="btn btn-orange buy-btn" target="_blank" rel="noopener">Buy Now</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="buy-2" title="Set your real Stripe link">🔗 Set Link</button><button type="button" class="btn-del buy-btn-del" data-btn-id="buy-2" title="Remove just the Buy Now button">✕ Remove Buy Now</button></span></span>
+          <button type="button" class="remove-listing">Remove Listing</button>
+        </div>
+      </div>
+
+      <div class="ball-card">
+        <div class="ball-photo editable-img" data-img-role="product"><span class="img-upload-hint">Click to<br>upload photo</span>
+          <span class="grade-badge grade-great">Great</span>
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle cx="50" cy="50" r="44" fill="url(#g1)" stroke="#c3cad4" stroke-width="1"/>
+            <g fill="#d7dde5">
+              <circle cx="34" cy="30" r="2.6"/><circle cx="48" cy="26" r="2.6"/><circle cx="62" cy="30" r="2.6"/>
+              <circle cx="26" cy="42" r="2.6"/><circle cx="40" cy="40" r="2.6"/><circle cx="54" cy="40" r="2.6"/><circle cx="68" cy="42" r="2.6"/>
+              <circle cx="32" cy="54" r="2.6"/><circle cx="46" cy="54" r="2.6"/><circle cx="60" cy="54" r="2.6"/><circle cx="72" cy="54" r="2.6"/>
+              <circle cx="26" cy="66" r="2.6"/><circle cx="40" cy="68" r="2.6"/><circle cx="54" cy="68" r="2.6"/><circle cx="68" cy="66" r="2.6"/>
+              <circle cx="34" cy="78" r="2.6"/><circle cx="48" cy="80" r="2.6"/><circle cx="62" cy="78" r="2.6"/>
+            </g>
+          </svg>
+        </div>
+        <div class="ball-info">
+          <div class="brand">TaylorMade</div>
+          <h3>TP5 — 6 Pack</h3>
+          <div class="meta">Grade AAA · Visible but minor scuffs</div>
+          <div class="price-row"><span class="price">$10</span><span class="qty">9 packs left</span></div>
+          <span class="btn-wrap buy-btn-wrap" data-btn-id="buy-3"><a href="https://buy.stripe.com/REPLACE_WITH_YOUR_LINK" class="btn btn-orange buy-btn" target="_blank" rel="noopener">Buy Now</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="buy-3" title="Set your real Stripe link">🔗 Set Link</button><button type="button" class="btn-del buy-btn-del" data-btn-id="buy-3" title="Remove just the Buy Now button">✕ Remove Buy Now</button></span></span>
+          <button type="button" class="remove-listing">Remove Listing</button>
+        </div>
+      </div>
+
+      <div class="ball-card">
+        <div class="ball-photo editable-img" data-img-role="product"><span class="img-upload-hint">Click to<br>upload photo</span>
+          <span class="grade-badge grade-practice">Practice</span>
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle cx="50" cy="50" r="44" fill="url(#g1)" stroke="#c3cad4" stroke-width="1"/>
+            <g fill="#d7dde5">
+              <circle cx="34" cy="30" r="2.6"/><circle cx="48" cy="26" r="2.6"/><circle cx="62" cy="30" r="2.6"/>
+              <circle cx="26" cy="42" r="2.6"/><circle cx="40" cy="40" r="2.6"/><circle cx="54" cy="40" r="2.6"/><circle cx="68" cy="42" r="2.6"/>
+              <circle cx="32" cy="54" r="2.6"/><circle cx="46" cy="54" r="2.6"/><circle cx="60" cy="54" r="2.6"/><circle cx="72" cy="54" r="2.6"/>
+              <circle cx="26" cy="66" r="2.6"/><circle cx="40" cy="68" r="2.6"/><circle cx="54" cy="68" r="2.6"/><circle cx="68" cy="66" r="2.6"/>
+              <circle cx="34" cy="78" r="2.6"/><circle cx="48" cy="80" r="2.6"/><circle cx="62" cy="78" r="2.6"/>
+            </g>
+          </svg>
+        </div>
+        <div class="ball-info">
+          <div class="brand">Mixed Brands</div>
+          <h3>Range Grade — 24 Count</h3>
+          <div class="meta">Grade B · Cart-path rash, still round & true</div>
+          <div class="price-row"><span class="price">$12</span><span class="qty">11 bags left</span></div>
+          <span class="btn-wrap buy-btn-wrap" data-btn-id="buy-4"><a href="https://buy.stripe.com/REPLACE_WITH_YOUR_LINK" class="btn btn-orange buy-btn" target="_blank" rel="noopener">Buy Now</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="buy-4" title="Set your real Stripe link">🔗 Set Link</button><button type="button" class="btn-del buy-btn-del" data-btn-id="buy-4" title="Remove just the Buy Now button">✕ Remove Buy Now</button></span></span>
+          <button type="button" class="remove-listing">Remove Listing</button>
+        </div>
+      </div>
+
+    </div>
+
+    <button type="button" id="add-listing-btn" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy); margin-top:28px; display:none;">+ Add New Listing</button>
+    <button type="button" id="add-category-btn" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy); margin-top:28px; margin-left:10px; display:none;">+ Add Category</button>
+
+    <div class="shop-note">
+      <strong>Setup note:</strong> each "Buy Now" button points to a placeholder link until you set your own. In <strong>Admin Only</strong> mode, click the 🔗 next to any Buy Now button to paste in your real Stripe Payment Link (create one per listing at Stripe Dashboard → Payment Links → New), or click the ✕ to remove just that button. Photos are placeholder graphics — click one to upload a real photo. Turn on <strong>Admin Only</strong> mode (bottom-right button) to reveal the <strong>+ Add New Listing</strong> button above and add more balls yourself.
+    </div>
+  </div>
+
+  <div class="wrap"><div class="add-image-slot" data-section="shop"><div class="add-media-row"><button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="shop">+ Add Photo</button><button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="shop">+ Add Photo Album</button><button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="shop">+ Add Video</button></div></div></div>
+</section>
+
+<section class="membership" id="membership"><button type="button" class="remove-section-btn" data-section="membership">Delete Section</button><button type="button" class="style-section-btn" data-section="membership">🎨 Style</button><button type="button" class="add-btn-btn" data-section="membership">+ Add Button</button>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">Dues & Access</div>
+      <h2>Pick your membership</h2>
+      <p>All tiers include equipment access and the members-only Discord. Dues fund green fee discounts and coach-led clinics.</p>
+    </div>
+
+    <div class="tiers">
+      <div class="tier">
+        <h3>Range Rat</h3>
+        <div class="price">$0</div>
+        <div class="per">Free — always</div>
+        <ul>
+          <li>Weekly scramble access (space permitting)</li>
+          <li>Members-only Discord</li>
+          <li>Loaner clubs at socials</li>
+        </ul>
+        <span class="btn-wrap" data-btn-id="mem-free"><a href="#join" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy);">Get Started</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="mem-free" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="mem-free" title="Delete this button">✕</button></span></span>
+      </div>
+
+      <div class="tier featured">
+        <span class="tag">Most Joined</span>
+        <h3>Full Member</h3>
+        <div class="price">$25<sup>/sem</sup></div>
+        <div class="per">Best value for regular players</div>
+        <ul>
+          <li>Priority tee time booking</li>
+          <li>Discounted green fees at 6 partner courses</li>
+          <li>Free entry to all clinics</li>
+          <li>Titan Golf Club member polo</li>
+        </ul>
+        <span class="btn-wrap" data-btn-id="mem-full"><a href="#join" class="btn btn-orange">Join Full Member</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="mem-full" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="mem-full" title="Delete this button">✕</button></span></span>
+      </div>
+
+      <div class="tier">
+        <h3>Alumni & Faculty</h3>
+        <div class="price">$<span class="price-edit" data-no-edit data-price-id="alumni" data-default="40" title="Edit mode: click to change this price">40</span><sup>/sem</sup></div>
+        <div class="per">For grads and staff who never left</div>
+        <ul>
+          <li>All Full Member benefits</li>
+          <li>Guest pass — bring one non-CSUF player</li>
+          <li>Invite to the annual alumni scramble</li>
+        </ul>
+        <span class="btn-wrap" data-btn-id="mem-alumni"><a href="#join" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy);">Join as Alumni</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="mem-alumni" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="mem-alumni" title="Delete this button">✕</button></span></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap"><div class="add-image-slot" data-section="membership"><div class="add-media-row"><button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="membership">+ Add Photo</button><button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="membership">+ Add Photo Album</button><button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="membership">+ Add Video</button></div></div></div>
+</section>
+
+<section class="leader" id="leaderboard"><button type="button" class="remove-section-btn" data-section="leaderboard">Delete Section</button><button type="button" class="style-section-btn" data-section="leaderboard">🎨 Style</button><button type="button" class="add-btn-btn" data-section="leaderboard">+ Add Button</button>
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">Season Standings</div>
+      <h2>Club leaderboard</h2>
+      <p>Points from every scramble and social match roll into the season standings. Top 3 get a bye into the spring invite.</p>
+    </div>
+
+    <div class="board">
+      <div class="board-head">
+        <span>Pos</span><span>Player</span><span class="par-col">Avg</span><span>Pts</span>
+      </div>
+      <div class="board-row top">
+        <span class="pos">01</span>
+        <span><div class="name">Renee Okafor</div><div class="sub">Junior · Business</div></span>
+        <span class="mono par-col under">−3.1</span>
+        <span class="mono">412</span>
+      </div>
+      <div class="board-row top">
+        <span class="pos">02</span>
+        <span><div class="name">Marcus Chen</div><div class="sub">Senior · Kinesiology</div></span>
+        <span class="mono par-col under">−1.4</span>
+        <span class="mono">389</span>
+      </div>
+      <div class="board-row top">
+        <span class="pos">03</span>
+        <span><div class="name">Jordan Alvarez</div><div class="sub">Sophomore · CompSci</div></span>
+        <span class="mono par-col">+0.8</span>
+        <span class="mono">351</span>
+      </div>
+      <div class="board-row">
+        <span class="pos">04</span>
+        <span><div class="name">Simran Patel</div><div class="sub">Junior · Communications</div></span>
+        <span class="mono par-col">+2.2</span>
+        <span class="mono">318</span>
+      </div>
+      <div class="board-row">
+        <span class="pos">05</span>
+        <span><div class="name">Diego Fuentes</div><div class="sub">Freshman · Undeclared</div></span>
+        <span class="mono par-col">+3.6</span>
+        <span class="mono">276</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap"><div class="add-image-slot" data-section="leaderboard"><div class="add-media-row"><button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="leaderboard">+ Add Photo</button><button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="leaderboard">+ Add Photo Album</button><button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="leaderboard">+ Add Video</button></div></div></div>
+</section>
+
+<section class="cta-band" id="join"><button type="button" class="remove-section-btn" data-section="join">Delete Section</button><button type="button" class="style-section-btn" data-section="join">🎨 Style</button><button type="button" class="add-btn-btn" data-section="join">+ Add Button</button>
+  <div class="wrap cta-inner">
+    <h2>First round's on us. Show a CSUF student ID and swing by any Wednesday scramble.</h2>
+    <span class="btn-wrap" data-btn-id="cta-email"><a href="mailto:titangolfclub@fullerton.edu" class="btn btn-navy">Email to Join →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="cta-email" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="cta-email" title="Delete this button">✕</button></span></span>
+  </div>
+
+  <div class="wrap"><div class="add-image-slot" data-section="join"><div class="add-media-row"><button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="join">+ Add Photo</button><button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="join">+ Add Photo Album</button><button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="join">+ Add Video</button></div></div></div>
+</section>
+
+<div id="custom-sections-anchor"></div>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a href="#top" class="brand">
+          <span class="brand-mark editable-img" data-img-role="logo" title="Click to upload a new logo"><span class="img-upload-hint">Click to<br>upload logo</span></span>
+          <span class="brand-text">
+            <span class="t1">Titan Golf Club</span><br>
+            <span class="t2">Cal State Fullerton</span>
+          </span>
+        </a>
+        <p>A student-run organization registered with Associated Students, Inc. Not affiliated with CSUF Athletics or the CSUF men's/women's varsity golf programs.</p>
+      </div>
+      <div class="foot-col" data-foot-col="club">
+        <h4>Club</h4>
+        <div class="foot-links-anchor">
+        <div class="foot-link-wrap" data-footlink-id="club-about"><a href="#about">About</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="club-about" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="club-about" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="club-events"><a href="#events">Tee Times</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="club-events" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="club-events" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="club-membership"><a href="#membership">Membership</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="club-membership" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="club-membership" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="club-leaderboard"><a href="#leaderboard">Leaderboard</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="club-leaderboard" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="club-leaderboard" title="Delete this link">✕</button></span></div>
+        </div>
+        <button type="button" class="add-footlink-btn" data-col="club">+ Add Link</button>
+      </div>
+      <div class="foot-col" data-foot-col="connect">
+        <h4>Connect</h4>
+        <div class="foot-links-anchor">
+        <div class="foot-link-wrap" data-footlink-id="connect-email"><a href="mailto:titangolfclub@fullerton.edu">Email</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="connect-email" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="connect-email" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="connect-instagram"><a href="#">Instagram</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="connect-instagram" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="connect-instagram" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="connect-discord"><a href="#">Discord</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="connect-discord" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="connect-discord" title="Delete this link">✕</button></span></div>
+        </div>
+        <button type="button" class="add-footlink-btn" data-col="connect">+ Add Link</button>
+      </div>
+      <div class="foot-col" data-foot-col="campus">
+        <h4>Campus</h4>
+        <div class="foot-links-anchor">
+        <div class="foot-link-wrap" data-footlink-id="campus-1"><a href="#">Titan Student Union, Rm 208</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="campus-1" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="campus-1" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="campus-2"><a href="#">800 N State College Blvd</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="campus-2" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="campus-2" title="Delete this link">✕</button></span></div>
+        <div class="foot-link-wrap" data-footlink-id="campus-3"><a href="#">Fullerton, CA 92831</a><span class="btn-tools"><button type="button" class="foot-link-edit" data-footlink-id="campus-3" title="Edit link URL">🔗</button><button type="button" class="foot-link-del" data-footlink-id="campus-3" title="Delete this link">✕</button></span></div>
+        </div>
+        <button type="button" class="add-footlink-btn" data-col="campus">+ Add Link</button>
+      </div>
+    </div>
+    <div class="foot-bottom">
+      <span class="mono">© 2026 Titan Golf Club · CSUF</span>
+      <span class="mono">Go Titans 🏌️</span>
+    </div>
+    <div class="foot-admin" data-no-edit><a href="#" id="admin-login-link">Admin</a></div>
+  </div>
+</footer>
+
+<div id="edit-mode-frame"></div>
+<div id="edit-banner">🔓 EDIT MODE ON — click any text on the page to change it. Your changes publish automatically to the live site. <a href="#" id="edit-reset" style="color:var(--navy); text-decoration:underline; font-weight:800;">Reset all edits</a> · <a href="#" id="admin-logout" style="color:var(--navy); text-decoration:underline; font-weight:800;">Log out</a><span id="publish-status"></span></div>
+<button id="edit-toggle" type="button"><span class="dot"></span><span id="edit-toggle-label">Admin Only</span></button>
+<button id="manage-sections-toggle" type="button">Manage Sections</button>
+<div id="sections-panel">
+  <h4>Site Settings</h4>
+  <div class="style-row">
+    <label for="logo-size-slider">Logo size</label>
+    <input type="range" id="logo-size-slider" min="24" max="72" step="2" value="38">
+  </div>
+  <div data-no-edit>
+    <h4 style="margin-top:18px;">Color Scheme</h4>
+    <div class="theme-swatches" id="theme-swatches">
+      <button type="button" class="theme-swatch" data-theme='{"navy":"#041B3F","royal":"#14428F","orange":"#FF6A13","cream":"#F6F1E4"}' title="Titan (original)" style="background:linear-gradient(135deg,#041B3F 50%,#FF6A13 50%);"></button>
+      <button type="button" class="theme-swatch" data-theme='{"navy":"#0B2E1F","royal":"#1F6B45","orange":"#E8B30E","cream":"#F5F1E3"}' title="Forest &amp; Gold" style="background:linear-gradient(135deg,#0B2E1F 50%,#E8B30E 50%);"></button>
+      <button type="button" class="theme-swatch" data-theme='{"navy":"#1C1C22","royal":"#7A1F2B","orange":"#E63946","cream":"#F4F1EC"}' title="Charcoal &amp; Crimson" style="background:linear-gradient(135deg,#1C1C22 50%,#E63946 50%);"></button>
+      <button type="button" class="theme-swatch" data-theme='{"navy":"#1E1033","royal":"#5B2A9A","orange":"#F2B01E","cream":"#F7F2EA"}' title="Purple &amp; Gold" style="background:linear-gradient(135deg,#1E1033 50%,#F2B01E 50%);"></button>
+      <button type="button" class="theme-swatch" data-theme='{"navy":"#062B35","royal":"#0E6E7E","orange":"#FF8A3D","cream":"#F3F0E6"}' title="Ocean Teal" style="background:linear-gradient(135deg,#062B35 50%,#FF8A3D 50%);"></button>
+    </div>
+    <div class="style-row"><label for="theme-navy">Dark color (header, hero, footer)</label><input type="color" id="theme-navy" value="#041B3F"></div>
+    <div class="style-row"><label for="theme-royal">Secondary color (accents, tags)</label><input type="color" id="theme-royal" value="#14428F"></div>
+    <div class="style-row"><label for="theme-orange">Highlight color (buttons, links)</label><input type="color" id="theme-orange" value="#FF6A13"></div>
+    <div class="style-row"><label for="theme-cream">Page background</label><input type="color" id="theme-cream" value="#F6F1E4"></div>
+    <p class="theme-hint">Tip: keep the dark color dark and the page background light so text stays readable.</p>
+    <button type="button" id="theme-reset" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy); padding:8px 14px; font-size:11.5px; margin-bottom:6px;">Reset colors</button>
+  </div>
+  <h4 style="margin-top:18px;">Show / Hide Sections</h4>
+  <div class="section-row" data-section-row="about"><label><input type="checkbox" data-section-toggle="about" checked> About</label><span class="section-row-tools"><button type="button" class="section-move-btn" data-move="up" data-section="about" title="Move up">▲</button><button type="button" class="section-move-btn" data-move="down" data-section="about" title="Move down">▼</button><button type="button" class="section-delete-btn" data-section="about" title="Permanently delete this section">🗑</button></span></div>
+  <div class="section-row" data-section-row="events"><label><input type="checkbox" data-section-toggle="events" checked> Tee Times</label><span class="section-row-tools"><button type="button" class="section-move-btn" data-move="up" data-section="events" title="Move up">▲</button><button type="button" class="section-move-btn" data-move="down" data-section="events" title="Move down">▼</button><button type="button" class="section-delete-btn" data-section="events" title="Permanently delete this section">🗑</button></span></div>
+  <div class="section-row" data-section-row="shop"><label><input type="checkbox" data-section-toggle="shop" checked> Shop</label><span class="section-row-tools"><button type="button" class="section-move-btn" data-move="up" data-section="shop" title="Move up">▲</button><button type="button" class="section-move-btn" data-move="down" data-section="shop" title="Move down">▼</button><button type="button" class="section-delete-btn" data-section="shop" title="Permanently delete this section">🗑</button></span></div>
+  <div class="section-row" data-section-row="membership"><label><input type="checkbox" data-section-toggle="membership" checked> Membership</label><span class="section-row-tools"><button type="button" class="section-move-btn" data-move="up" data-section="membership" title="Move up">▲</button><button type="button" class="section-move-btn" data-move="down" data-section="membership" title="Move down">▼</button><button type="button" class="section-delete-btn" data-section="membership" title="Permanently delete this section">🗑</button></span></div>
+  <div class="section-row" data-section-row="leaderboard"><label><input type="checkbox" data-section-toggle="leaderboard" checked> Leaderboard</label><span class="section-row-tools"><button type="button" class="section-move-btn" data-move="up" data-section="leaderboard" title="Move up">▲</button><button type="button" class="section-move-btn" data-move="down" data-section="leaderboard" title="Move down">▼</button><button type="button" class="section-delete-btn" data-section="leaderboard" title="Permanently delete this section">🗑</button></span></div>
+  <div class="section-row" data-section-row="join"><label><input type="checkbox" data-section-toggle="join" checked> Join CTA</label><span class="section-row-tools"><button type="button" class="section-move-btn" data-move="up" data-section="join" title="Move up">▲</button><button type="button" class="section-move-btn" data-move="down" data-section="join" title="Move down">▼</button><button type="button" class="section-delete-btn" data-section="join" title="Permanently delete this section">🗑</button></span></div>
+  <button type="button" id="add-custom-section-btn" class="btn btn-orange">+ Add Custom Section</button>
+</div>
+<div id="style-panel-overlay"></div>
+<div id="style-panel">
+  <h4>Section Style</h4>
+  <div class="style-row" style="display:block;">
+    <label style="display:block; margin-bottom:8px;">Theme presets</label>
+    <div id="style-presets">
+      <button type="button" class="style-preset-swatch" data-bg="#F6F1E4" data-gradient="false" data-bg2="" title="Scorecard Cream" style="background:#F6F1E4;"></button>
+      <button type="button" class="style-preset-swatch" data-bg="#EAE2CC" data-gradient="false" data-bg2="" title="Cream Dim" style="background:#EAE2CC;"></button>
+      <button type="button" class="style-preset-swatch" data-bg="#041B3F" data-gradient="false" data-bg2="" title="Titan Navy" style="background:#041B3F;"></button>
+      <button type="button" class="style-preset-swatch" data-bg="#041B3F" data-gradient="true" data-bg2="#082450" title="Navy Gradient (Hero style)" style="background:linear-gradient(135deg,#041B3F,#082450);"></button>
+      <button type="button" class="style-preset-swatch" data-bg="#14428F" data-gradient="false" data-bg2="" title="Royal Blue" style="background:#14428F;"></button>
+      <button type="button" class="style-preset-swatch" data-bg="#FF6A13" data-gradient="true" data-bg2="#D9540A" title="Orange Gradient (CTA style)" style="background:linear-gradient(135deg,#FF6A13,#D9540A);"></button>
+    </div>
+  </div>
+  <div class="style-row">
+    <label for="style-bg">Background color</label>
+    <input type="color" id="style-bg" value="#F6F1E4">
+  </div>
+  <div class="style-row checkbox-row">
+    <input type="checkbox" id="style-gradient-toggle">
+    <label for="style-gradient-toggle">Make it a gradient</label>
+  </div>
+  <div class="style-row" id="style-gradient-row" style="display:none;">
+    <label for="style-bg2">Gradient second color</label>
+    <input type="color" id="style-bg2" value="#14428F">
+  </div>
+  <div class="style-row">
+    <label for="style-anim">Entrance animation</label>
+    <select id="style-anim">
+      <option value="none">None</option>
+      <option value="fadeup">Fade Up on Scroll</option>
+      <option value="fade">Fade In on Scroll</option>
+    </select>
+  </div>
+  <div class="style-row">
+    <label for="style-font">Font style</label>
+    <select id="style-font">
+      <option value="default">Default (mixed)</option>
+      <option value="fraunces">Fraunces (elegant serif)</option>
+      <option value="inter">Inter (clean sans)</option>
+      <option value="mono">Space Mono (typewriter)</option>
+    </select>
+  </div>
+  <div class="style-actions">
+    <button type="button" class="btn btn-outline" id="style-reset-btn" style="color:var(--navy); border-color:var(--navy);">Reset</button>
+    <button type="button" class="btn btn-orange" id="style-apply-btn">Apply</button>
+  </div>
+</div>
+<div id="admin-modal" data-no-edit role="dialog" aria-modal="true" aria-labelledby="admin-modal-title">
+  <div class="admin-modal-card">
+    <h3 id="admin-modal-title">Admin sign-in</h3>
+    <div class="admin-field" id="admin-email-row"><label for="admin-email">Email</label><input type="email" id="admin-email" autocomplete="username"></div>
+    <div class="admin-field"><label for="admin-pass">Password</label><input type="password" id="admin-pass" autocomplete="current-password"></div>
+    <p id="admin-msg" role="status"></p>
+    <div class="admin-actions">
+      <button type="button" class="btn btn-outline" id="admin-cancel" style="color:var(--navy); border-color:var(--navy);">Cancel</button>
+      <button type="button" class="btn btn-orange" id="admin-submit">Sign in</button>
+    </div>
+  </div>
+</div>
+<div class="save-toast" id="save-toast">Saved ✓</div>
+
+<script>
+(function(){
+  var STORAGE_KEY = 'titanGolfClub_edits_v1';
+  var body = document.body;
+  var toggleBtn = document.getElementById('edit-toggle');
+  var toggleLabel = document.getElementById('edit-toggle-label');
+  var banner = document.getElementById('edit-banner');
+  var toast = document.getElementById('save-toast');
+  var resetLink = document.getElementById('edit-reset');
+  var editing = false;
+  var saveTimer = null;
+
+  // Collect leaf text elements (elements with text but no element children)
+  // and tag them with a stable id based on document order.
+  // Elements inside the shop grid are handled separately (see shop grid logic below)
+  // since cards there can be added/removed, which would otherwise shift every ID after them.
+  function collectEditables(){
+    var all = body.querySelectorAll('*');
+    var leaves = [];
+    all.forEach(function(el){
+      if (el.closest('#edit-toggle') || el.closest('#edit-banner') || el.closest('#save-toast') || el.closest('[data-no-edit]')) return;
+      if (el.closest('.shop-grid')) return;
+      if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'SVG') return;
+      if (el.children.length === 0 && el.textContent.trim().length > 0){
+        leaves.push(el);
+      }
+    });
+    return leaves;
+  }
+
+  var editables = collectEditables();
+  editables.forEach(function(el, i){
+    el.setAttribute('data-edit-id', 'e' + i);
+    el.classList.add('editable');
+  });
+  var nextEditId = editables.length;
+
+  function registerEditable(el){
+    if (el.closest('.shop-grid')) return; // shop cards use their own system, see below
+    if (el.children.length === 0 && el.textContent.trim().length > 0){
+      el.setAttribute('data-edit-id', 'e' + (nextEditId++));
+      el.classList.add('editable');
+      editables.push(el);
+      if (editing) el.setAttribute('contenteditable', 'true');
+    }
+    Array.prototype.forEach.call(el.children, registerEditable);
+  }
+
+  // ---- Shop grid: add / remove / edit ball listings ----
+  var GRID_KEY = 'titanGolfClub_shopGrid_v1';
+  var shopGrid = document.querySelector('.shop-grid');
+  var addBtn = document.getElementById('add-listing-btn');
+  var addEventBtn = document.getElementById('add-event-btn');
+  var addCategoryBtn = document.getElementById('add-category-btn');
+  var gridSaveTimer = null;
+
+  function tagShopLeaves(root){
+    var all = root.querySelectorAll('*');
+    all.forEach(function(el){
+      if (el.closest('.btn-tools, .category-add-listing-btn, .category-delete-btn, .category-toggle')) return;
+      if (el.children.length === 0 && el.textContent.trim().length > 0){
+        el.classList.add('editable');
+        el.classList.add('shop-editable');
+      }
+    });
+  }
+  if (shopGrid) tagShopLeaves(shopGrid);
+
+  function saveGridState(){
+    if (!shopGrid) return;
+    try{ localStorage.setItem(GRID_KEY, shopGrid.innerHTML); }catch(e){}
+    showToast();
+  }
+  function saveGridStateDebounced(){
+    clearTimeout(gridSaveTimer);
+    gridSaveTimer = setTimeout(saveGridState, 500);
+  }
+  function restoreGridState(){
+    if (!shopGrid) return;
+    try{
+      var saved = localStorage.getItem(GRID_KEY);
+      if (saved){
+        shopGrid.innerHTML = saved;
+        tagShopLeaves(shopGrid);
+      }
+    }catch(e){ /* ignore */ }
+  }
+  restoreGridState();
+
+  function newBlankCard(){
+    var card = document.createElement('div');
+    var newBuyId = 'buy-new-' + Date.now();
+    card.className = 'ball-card';
+    card.innerHTML =
+      '<div class="ball-photo editable-img" data-img-role="product"><span class="img-upload-hint">Click to<br>upload photo</span>' +
+        '<span class="grade-badge grade-great">Great</span>' +
+        '<svg viewBox="0 0 100 100" aria-hidden="true">' +
+          '<circle cx="50" cy="50" r="44" fill="url(#g1)" stroke="#c3cad4" stroke-width="1"/>' +
+          '<g fill="#d7dde5"><circle cx="34" cy="30" r="2.6"/><circle cx="48" cy="26" r="2.6"/><circle cx="62" cy="30" r="2.6"/>' +
+          '<circle cx="26" cy="42" r="2.6"/><circle cx="40" cy="40" r="2.6"/><circle cx="54" cy="40" r="2.6"/><circle cx="68" cy="42" r="2.6"/>' +
+          '<circle cx="32" cy="54" r="2.6"/><circle cx="46" cy="54" r="2.6"/><circle cx="60" cy="54" r="2.6"/><circle cx="72" cy="54" r="2.6"/>' +
+          '<circle cx="26" cy="66" r="2.6"/><circle cx="40" cy="68" r="2.6"/><circle cx="54" cy="68" r="2.6"/><circle cx="68" cy="66" r="2.6"/>' +
+          '<circle cx="34" cy="78" r="2.6"/><circle cx="48" cy="80" r="2.6"/><circle cx="62" cy="78" r="2.6"/></g>' +
+        '</svg>' +
+      '</div>' +
+      '<div class="ball-info">' +
+        '<div class="brand">Brand Name</div>' +
+        '<h3>New Ball Listing</h3>' +
+        '<div class="meta">Grade — describe the condition here</div>' +
+        '<div class="price-row"><span class="price">$0</span><span class="qty">0 left</span></div>' +
+        '<span class="btn-wrap buy-btn-wrap" data-btn-id="' + newBuyId + '"><a href="https://buy.stripe.com/REPLACE_WITH_YOUR_LINK" class="btn btn-orange buy-btn" target="_blank" rel="noopener">Buy Now</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="' + newBuyId + '" title="Set your real Stripe link">🔗 Set Link</button><button type="button" class="btn-del buy-btn-del" data-btn-id="' + newBuyId + '" title="Remove just the Buy Now button">✕ Remove Buy Now</button></span></span>' +
+        '<button type="button" class="remove-listing">Remove Listing</button>' +
+      '</div>';
+    return card;
+  }
+
+  if (addBtn && shopGrid){
+    addBtn.addEventListener('click', function(){
+      var card = newBlankCard();
+      shopGrid.appendChild(card);
+      tagShopLeaves(card);
+      var titleEl = card.querySelector('h3');
+      Array.prototype.forEach.call(card.querySelectorAll('.editable'), function(el){
+        el.setAttribute('contenteditable', 'true');
+      });
+      saveGridState();
+      if (titleEl){
+        titleEl.focus();
+        var range = document.createRange();
+        range.selectNodeContents(titleEl);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      card.scrollIntoView({ behavior:'smooth', block:'center' });
+    });
+  }
+
+  if (shopGrid){
+    shopGrid.addEventListener('click', function(e){
+      if (!editing) return;
+      var removeBtn = e.target.closest('.remove-listing');
+      if (removeBtn){
+        var card = removeBtn.closest('.ball-card');
+        if (card && confirm('Remove this listing?')){
+          card.remove();
+          saveGridState();
+        }
+        return;
+      }
+      var catDelBtn = e.target.closest('.category-delete-btn');
+      if (catDelBtn){
+        var header = catDelBtn.closest('.category-header');
+        if (header && confirm('Delete this category and all its listings? This cannot be undone.')){
+          var catId = header.getAttribute('data-category-id');
+          var node = header.nextElementSibling;
+          while (node && !node.classList.contains('category-header')){
+            var next = node.nextElementSibling;
+            if (node.getAttribute('data-category') === catId) node.remove();
+            node = next;
+          }
+          header.remove();
+          saveGridState();
+        }
+        return;
+      }
+      var catAddBtn = e.target.closest('.category-add-listing-btn');
+      if (catAddBtn){
+        var catHeader = catAddBtn.closest('.category-header');
+        var cid = catHeader.getAttribute('data-category-id');
+        var newCard = newBlankCard();
+        newCard.setAttribute('data-category', cid);
+        var insertBefore = catHeader.nextElementSibling;
+        while (insertBefore && !insertBefore.classList.contains('category-header') && insertBefore.getAttribute('data-category') === cid){
+          insertBefore = insertBefore.nextElementSibling;
+        }
+        shopGrid.insertBefore(newCard, insertBefore || null);
+        tagShopLeaves(newCard);
+        Array.prototype.forEach.call(newCard.querySelectorAll('.editable'), function(el){
+          el.setAttribute('contenteditable', 'true');
+        });
+        saveGridState();
+        newCard.scrollIntoView({ behavior:'smooth', block:'center' });
+        return;
+      }
+      var catHead = e.target.closest('.category-header');
+      if (catHead && !e.target.closest('.category-delete-btn, .category-add-listing-btn, .editable')){
+        var wasCollapsed = catHead.classList.contains('collapsed');
+        catHead.classList.toggle('collapsed', !wasCollapsed);
+        catHead.querySelector('.category-toggle').textContent = wasCollapsed ? '▾' : '▸';
+        var cId2 = catHead.getAttribute('data-category-id');
+        var n2 = catHead.nextElementSibling;
+        while (n2 && !n2.classList.contains('category-header')){
+          if (n2.getAttribute('data-category') === cId2) n2.classList.toggle('cat-collapsed', !wasCollapsed);
+          n2 = n2.nextElementSibling;
+        }
+        saveGridState();
+      }
+    });
+    shopGrid.addEventListener('blur', function(e){
+      if (editing && e.target.classList && e.target.classList.contains('shop-editable')){
+        saveGridStateDebounced();
+      }
+    }, true);
+  }
+
+  var categoryCounter = 0;
+  if (addCategoryBtn && shopGrid){
+    addCategoryBtn.addEventListener('click', function(){
+      var name = window.prompt('Category name:', 'New Category');
+      if (name === null || !name.trim()) return;
+      categoryCounter++;
+      var cid = 'cat-' + categoryCounter + '-' + Date.now();
+      var header = document.createElement('div');
+      header.className = 'category-header';
+      header.setAttribute('data-category-id', cid);
+      header.innerHTML =
+        '<span class="category-toggle">▾</span>' +
+        '<h3 class="category-name editable">' + name.trim() + '</h3>' +
+        '<button type="button" class="category-add-listing-btn btn btn-outline" style="color:var(--cream); border-color:var(--line); padding:6px 12px; font-size:10.5px;">+ Add Listing</button>' +
+        '<button type="button" class="category-delete-btn" title="Delete this category">✕ Delete Category</button>';
+      shopGrid.appendChild(header);
+      tagShopLeaves(header);
+      header.querySelectorAll('.editable').forEach(function(el){ el.setAttribute('contenteditable', 'true'); });
+      saveGridState();
+      header.scrollIntoView({ behavior:'smooth', block:'center' });
+    });
+  }
+
+  // Load any saved edits from localStorage
+  function loadEdits(){
+    try{
+      var saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      Object.keys(saved).forEach(function(id){
+        var el = body.querySelector('[data-edit-id="' + id + '"]');
+        if (el) el.textContent = saved[id];
+      });
+    }catch(e){ /* ignore corrupt storage */ }
+  }
+  loadEdits();
+
+  function saveEdit(el){
+    try{
+      var saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      saved[el.getAttribute('data-edit-id')] = el.textContent;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      showToast();
+    }catch(e){ /* storage unavailable, fail silently */ }
+  }
+
+  function showToast(){
+    toast.classList.add('show');
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function(){ toast.classList.remove('show'); }, 1400);
+  }
+
+  function setEditing(on){
+    editing = on;
+    body.classList.toggle('edit-active', on);
+    banner.classList.toggle('show', on);
+    toggleBtn.classList.toggle('active', on);
+    toggleLabel.textContent = on ? 'Save & Exit' : 'Admin Only';
+    editables.forEach(function(el){
+      el.setAttribute('contenteditable', on ? 'true' : 'false');
+    });
+    if (shopGrid){
+      shopGrid.querySelectorAll('.shop-editable').forEach(function(el){
+        el.setAttribute('contenteditable', on ? 'true' : 'false');
+      });
+    }
+    if (eventsList){
+      eventsList.querySelectorAll('.event-editable').forEach(function(el){
+        el.setAttribute('contenteditable', on ? 'true' : 'false');
+      });
+    }
+    if (addBtn) addBtn.style.display = on ? 'inline-flex' : 'none';
+    if (addEventBtn) addEventBtn.style.display = on ? 'inline-flex' : 'none';
+    if (addCategoryBtn) addCategoryBtn.style.display = on ? 'inline-flex' : 'none';
+    setPriceEditable(on);
+  }
+
+  // ---- Admin sign-in (Netlify Identity) + entering / leaving edit mode ----
+  // The admin code is gone. The footer "Admin" link opens a Netlify Identity login, and the
+  // Netlify Function (netlify/functions/site-data.mjs) checks that you are the authorized email
+  // before it will save anything. Nothing secret lives in this page.
+  var FN_URL = '/.netlify/functions/site-data';
+  var TGC = window.__tgc || { admin:false, snapshot:function(){ return {}; }, publishNow:function(){ return false; } };
+  var identityP = null;
+  function loadIdentity(){
+    if (!identityP){
+      // Pin an exact version here once you have installed @netlify/identity, e.g. '@netlify/identity@1.2.3'
+      identityP = import('https://esm.sh/@netlify/identity').catch(function(err){ identityP = null; throw err; });
+    }
+    return identityP;
+  }
+
+  var amModal = document.getElementById('admin-modal');
+  var amTitle = document.getElementById('admin-modal-title');
+  var amEmailRow = document.getElementById('admin-email-row');
+  var amEmail = document.getElementById('admin-email');
+  var amPass = document.getElementById('admin-pass');
+  var amMsg = document.getElementById('admin-msg');
+  var amSubmit = document.getElementById('admin-submit');
+  var amCancel = document.getElementById('admin-cancel');
+  var adminLink = document.getElementById('admin-login-link');
+  var logoutLink = document.getElementById('admin-logout');
+  var pubStatus = document.getElementById('publish-status');
+  var amMode = 'login';
+  var inviteToken = null;
+
+  TGC.setStatus = function(msg, kind){
+    if (!pubStatus) return;
+    pubStatus.textContent = msg || '';
+    pubStatus.setAttribute('data-kind', kind || '');
+  };
+
+  function setAmMsg(text, isErr){ amMsg.textContent = text || ''; amMsg.className = isErr ? 'err' : ''; }
+  function openModal(mode, msg){
+    amMode = mode;
+    amTitle.textContent = mode === 'invite' ? 'Set your password' : 'Admin sign-in';
+    amEmailRow.style.display = mode === 'invite' ? 'none' : 'block';
+    amPass.setAttribute('autocomplete', mode === 'invite' ? 'new-password' : 'current-password');
+    amSubmit.textContent = mode === 'invite' ? 'Save password' : 'Sign in';
+    setAmMsg(msg || '', false);
+    amModal.classList.add('open');
+    (mode === 'invite' ? amPass : amEmail).focus();
+  }
+  function closeModal(){ amModal.classList.remove('open'); amPass.value = ''; setAmMsg('', false); }
+
+  function startEditing(){
+    TGC.admin = true;
+    setEditing(true);
+    // First time on this browser: publish whatever is already saved here so visitors see it.
+    var hasLocal = false;
+    try{ hasLocal = Object.keys(TGC.snapshot()).length > 0 && !localStorage.getItem('tgc_srvVersion'); }catch(e){}
+    if (hasLocal) TGC.publishNow();
+  }
+  function stopEditing(){
+    var ok = TGC.publishNow();
+    if (!ok && !confirm('Your latest changes could not be published. Exit edit mode anyway? They stay saved in this browser until you publish them.')) return;
+    TGC.admin = false;
+    setEditing(false);
+  }
+
+  async function enterAdmin(){
+    var res;
+    try{ res = await fetch(FN_URL + '?check=1', { credentials:'same-origin' }); }
+    catch(err){ alert('Could not reach the site server. Make sure the site is deployed on Netlify with the site-data function.'); return; }
+    if (res.status === 200){ startEditing(); }
+    else if (res.status === 401){ openModal('login', 'Please sign in to continue.'); }
+    else if (res.status === 403){
+      alert('This account is not authorized to edit this site.');
+      try{ var id = await loadIdentity(); await id.logout(); }catch(err){}
+    } else {
+      alert('Admin check failed (' + res.status + '). Confirm the ADMIN_EMAIL environment variable is set in Netlify.');
+    }
+  }
+
+  adminLink.addEventListener('click', async function(e){
+    e.preventDefault();
+    if (editing) return;
+    try{
+      var id = await loadIdentity();
+      var user = await id.getUser();
+      if (user){ await enterAdmin(); } else { openModal('login'); }
+    }catch(err){ openModal('login'); }
+  });
+
+  amSubmit.addEventListener('click', async function(){
+    setAmMsg('Working…', false);
+    amSubmit.disabled = true;
+    try{
+      var id = await loadIdentity();
+      if (amMode === 'invite'){ await id.acceptInvite(inviteToken, amPass.value); }
+      else { await id.login(amEmail.value.trim(), amPass.value); }
+      closeModal();
+      await enterAdmin();
+    }catch(err){
+      setAmMsg((err && err.message) ? err.message : 'Sign-in failed. Check your email and password.', true);
+    }
+    amSubmit.disabled = false;
+  });
+  amCancel.addEventListener('click', closeModal);
+  amModal.addEventListener('keydown', function(e){
+    if (e.key === 'Escape') closeModal();
+    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') amSubmit.click();
+  });
+
+  toggleBtn.addEventListener('click', function(){ if (editing) stopEditing(); });
+
+  logoutLink.addEventListener('click', async function(e){
+    e.preventDefault();
+    if (editing){
+      var ok = TGC.publishNow();
+      if (!ok && !confirm('Your latest changes could not be published. Log out anyway?')) return;
+    }
+    TGC.admin = false;
+    try{ var id = await loadIdentity(); await id.logout(); }catch(err){}
+    location.reload();
+  });
+
+  // Invite links / email confirmations land back here with a token in the URL hash.
+  if (/(^|[#&])(invite_token|recovery_token|confirmation_token|email_change_token|access_token)=/.test(location.hash)){
+    loadIdentity().then(function(id){ return id.handleAuthCallback(); }).then(function(result){
+      if (!result) return;
+      history.replaceState(null, '', location.pathname + location.search);
+      if (result.type === 'invite' && result.token){
+        inviteToken = result.token;
+        openModal('invite', 'Welcome! Choose a password for your admin account.');
+      } else {
+        enterAdmin();
+      }
+    }).catch(function(){});
+  }
+
+  // ---- Editable membership price ($40 Alumni & Faculty tier) ----
+  var PRICES_KEY = 'titanGolfClub_prices_v1';
+  var priceEls = document.querySelectorAll('.price-edit');
+  function readPrices(){ try{ return JSON.parse(localStorage.getItem(PRICES_KEY) || '{}') || {}; }catch(e){ return {}; } }
+  function cleanPrice(v){ return String(v).replace(/[^0-9.,]/g, '').slice(0, 8); }
+  (function(){
+    var saved = readPrices();
+    Array.prototype.forEach.call(priceEls, function(el){
+      var id = el.getAttribute('data-price-id');
+      if (saved[id]) el.textContent = cleanPrice(saved[id]) || el.getAttribute('data-default');
+      el.addEventListener('blur', function(){
+        if (!editing) return;
+        var v = cleanPrice(el.textContent) || el.getAttribute('data-default');
+        el.textContent = v;
+        var p = readPrices(); p[id] = v;
+        try{ localStorage.setItem(PRICES_KEY, JSON.stringify(p)); showToast(); }catch(e){}
+      });
+      el.addEventListener('keydown', function(e){ if (e.key === 'Enter'){ e.preventDefault(); el.blur(); } });
+      el.addEventListener('paste', function(e){
+        e.preventDefault();
+        var txt = (e.clipboardData || window.clipboardData).getData('text');
+        document.execCommand('insertText', false, cleanPrice(txt));
+      });
+    });
+  })();
+  function setPriceEditable(on){
+    Array.prototype.forEach.call(priceEls || [], function(el){ el.setAttribute('contenteditable', on ? 'true' : 'false'); });
+  }
+
+  // ---- Color scheme (inside Manage Sections panel) ----
+  var THEME_KEY = 'titanGolfClub_theme_v1';
+  var themeInputs = {
+    navy: document.getElementById('theme-navy'), royal: document.getElementById('theme-royal'),
+    orange: document.getElementById('theme-orange'), cream: document.getElementById('theme-cream')
+  };
+  function readTheme(){ try{ return JSON.parse(localStorage.getItem(THEME_KEY) || 'null'); }catch(e){ return null; } }
+  function themeFromInputs(){
+    var th = {}; Object.keys(themeInputs).forEach(function(k){ th[k] = themeInputs[k].value; }); return th;
+  }
+  function fillThemeInputs(th){
+    var d = (TGC.defaultTheme) || { navy:'#041B3F', royal:'#14428F', orange:'#FF6A13', cream:'#F6F1E4' };
+    th = th || d;
+    Object.keys(themeInputs).forEach(function(k){ themeInputs[k].value = th[k] || d[k]; });
+  }
+  function applyThemeNow(th){ if (TGC.applyTheme) TGC.applyTheme(th); }
+  function saveTheme(th){ try{ localStorage.setItem(THEME_KEY, JSON.stringify(th)); showToast(); }catch(e){} }
+  fillThemeInputs(readTheme());
+  Object.keys(themeInputs).forEach(function(k){
+    themeInputs[k].addEventListener('input', function(){ applyThemeNow(themeFromInputs()); });
+    themeInputs[k].addEventListener('change', function(){ saveTheme(themeFromInputs()); });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('.theme-swatch'), function(btn){
+    btn.addEventListener('click', function(){
+      var th; try{ th = JSON.parse(btn.getAttribute('data-theme')); }catch(e){ return; }
+      fillThemeInputs(th); applyThemeNow(th); saveTheme(th);
+    });
+  });
+  document.getElementById('theme-reset').addEventListener('click', function(){
+    try{ localStorage.removeItem(THEME_KEY); }catch(e){}
+    applyThemeNow(null); fillThemeInputs(null); showToast();
+  });
+
+  // Save on blur (when the user clicks off a text block)
+  body.addEventListener('blur', function(e){
+    if (editing && e.target && e.target.classList && e.target.classList.contains('editable')){
+      saveEdit(e.target);
+    }
+  }, true);
+
+  // Prevent Enter from creating new elements inside single-line items; allow in paragraphs
+  body.addEventListener('keydown', function(e){
+    if (!editing) return;
+    var el = e.target;
+    if (!el.classList || !el.classList.contains('editable')) return;
+    var multiline = el.tagName === 'P';
+    if (e.key === 'Enter' && !multiline){
+      e.preventDefault();
+      el.blur();
+    }
+  });
+
+  resetLink.addEventListener('click', function(e){
+    e.preventDefault();
+    if (confirm('Reset ALL edits back to the original page for every visitor? This cannot be undone.')){
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(GRID_KEY);
+      localStorage.removeItem(IMG_KEY);
+      localStorage.removeItem(VIS_KEY);
+      localStorage.removeItem(CUSTOM_KEY);
+      localStorage.removeItem(DELETED_KEY);
+      localStorage.removeItem(EVENTS_KEY);
+      localStorage.removeItem('titanGolfClub_navDeleted_v1');
+      localStorage.removeItem('titanGolfClub_navHrefs_v1');
+      localStorage.removeItem('titanGolfClub_navCustom_v1');
+      localStorage.removeItem('titanGolfClub_btnDeleted_v1');
+      localStorage.removeItem('titanGolfClub_btnHrefs_v1');
+      localStorage.removeItem('titanGolfClub_logoSize_v1');
+      localStorage.removeItem('titanGolfClub_albumGrid_v1');
+      localStorage.removeItem('titanGolfClub_videoBlocks_v1');
+      localStorage.removeItem('titanGolfClub_imgBlocks_v1');
+      localStorage.removeItem('titanGolfClub_sectionStyles_v1');
+      localStorage.removeItem('titanGolfClub_sectionOrder_v1');
+      localStorage.removeItem('titanGolfClub_shopCategories_v1');
+      localStorage.removeItem('titanGolfClub_addedBtns_v1');
+      localStorage.removeItem('titanGolfClub_footDeleted_v1');
+      localStorage.removeItem('titanGolfClub_footHrefs_v1');
+      localStorage.removeItem('titanGolfClub_footCustom_v1');
+      Object.keys(localStorage).filter(function(k){ return k.indexOf('titanGolfClub_') === 0; }).forEach(function(k){ localStorage.removeItem(k); });
+      if (window.__tgc) window.__tgc.publishNow();
+      location.reload();
+    }
+  });
+
+  // ---- Events list: add / remove / edit tee times ----
+  var EVENTS_KEY = 'titanGolfClub_eventsList_v1';
+  var eventsList = document.getElementById('events-list');
+  var eventIdCounter = 0;
+  var eventsSaveTimer = null;
+
+  function tagEventLeaves(root){
+    var all = root.querySelectorAll('*');
+    all.forEach(function(el){
+      if (el.closest('.btn-tools')) return;
+      if (el.children.length === 0 && el.textContent.trim().length > 0){
+        el.classList.add('editable');
+        el.classList.add('event-editable');
+      }
+    });
+  }
+  if (eventsList) tagEventLeaves(eventsList);
+
+  function saveEventsState(){
+    if (!eventsList) return;
+    try{ localStorage.setItem(EVENTS_KEY, eventsList.innerHTML); }catch(e){}
+    showToast();
+  }
+  function saveEventsStateDebounced(){
+    clearTimeout(eventsSaveTimer);
+    eventsSaveTimer = setTimeout(saveEventsState, 500);
+  }
+  function restoreEventsState(){
+    if (!eventsList) return;
+    try{
+      var saved = localStorage.getItem(EVENTS_KEY);
+      if (saved){
+        eventsList.innerHTML = saved;
+        tagEventLeaves(eventsList);
+      }
+    }catch(e){ /* ignore */ }
+  }
+  restoreEventsState();
+
+  function newEventRow(){
+    eventIdCounter++;
+    var rid = 'newevent-' + eventIdCounter + '-' + Date.now();
+    var row = document.createElement('div');
+    row.className = 'card-table-row';
+    row.innerHTML =
+      '<span class="event-name">New Event Name</span>' +
+      '<span class="mono">Course / Location</span>' +
+      '<span class="mono">Date</span>' +
+      '<span class="mono">Time</span>' +
+      '<span class="status-pill status-open">Open</span>' +
+      '<span class="btn-wrap row-btn-wrap" data-btn-id="' + rid + '"><a href="#join" class="row-btn">Reserve →</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="' + rid + '" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="' + rid + '" title="Delete this button">✕</button></span></span>' +
+      '<button type="button" class="remove-event-btn" title="Delete this event">✕ Delete Event</button>';
+    return row;
+  }
+
+  if (addEventBtn && eventsList){
+    addEventBtn.addEventListener('click', function(){
+      var row = newEventRow();
+      eventsList.appendChild(row);
+      tagEventLeaves(row);
+      Array.prototype.forEach.call(row.querySelectorAll('.editable'), function(el){
+        el.setAttribute('contenteditable', 'true');
+      });
+      saveEventsState();
+      var nameEl = row.querySelector('.event-name');
+      if (nameEl){
+        nameEl.focus();
+        var range = document.createRange();
+        range.selectNodeContents(nameEl);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      row.scrollIntoView({ behavior:'smooth', block:'center' });
+    });
+  }
+
+  if (eventsList){
+    eventsList.addEventListener('click', function(e){
+      if (!editing) return;
+      var delBtn = e.target.closest('.remove-event-btn');
+      if (delBtn){
+        var row = delBtn.closest('.card-table-row');
+        if (row && confirm('Delete this event?')){
+          row.remove();
+          saveEventsState();
+        }
+      }
+    });
+    eventsList.addEventListener('blur', function(e){
+      if (editing && e.target.classList && e.target.classList.contains('event-editable')){
+        saveEventsStateDebounced();
+      }
+    }, true);
+  }
+
+  // ---- Image uploads (logo + product photos) ----
+  var IMG_KEY = 'titanGolfClub_images_v1';
+  var fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/*';
+  fileInput.style.display = 'none';
+  document.body.appendChild(fileInput);
+  var pendingImgTarget = null;
+  var imgIdCounter = 0;
+
+  function getImgStore(){
+    try{ return JSON.parse(localStorage.getItem(IMG_KEY) || '{}'); }catch(e){ return {}; }
+  }
+  function setImgStore(store){
+    try{ localStorage.setItem(IMG_KEY, JSON.stringify(store)); }catch(e){
+      alert('That image was too large to save in the browser. Try a smaller file.');
+    }
+  }
+
+  function applyImage(el, dataUrl){
+    el.style.backgroundImage = 'url(' + dataUrl + ')';
+    el.style.backgroundSize = 'cover';
+    el.style.backgroundPosition = 'center';
+  }
+
+  function loadSavedImages(){
+    var store = getImgStore();
+    Object.keys(store).forEach(function(id){
+      var el = document.querySelector('[data-img-id="' + id + '"]');
+      if (el) applyImage(el, store[id]);
+    });
+  }
+
+  document.addEventListener('click', function(e){
+    if (!editing) return;
+    var target = e.target.closest('.editable-img');
+    if (!target) return;
+    pendingImgTarget = target;
+    fileInput.click();
+  });
+
+  fileInput.addEventListener('change', function(){
+    var file = fileInput.files && fileInput.files[0];
+    if (!file || !pendingImgTarget) return;
+    if (file.size > 3 * 1024 * 1024){
+      alert('Please choose an image under 3MB.');
+      fileInput.value = '';
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function(){
+      var dataUrl = reader.result;
+      if (!pendingImgTarget.getAttribute('data-img-id')){
+        pendingImgTarget.setAttribute('data-img-id', 'img' + (imgIdCounter++) + '-' + Date.now());
+      }
+      applyImage(pendingImgTarget, dataUrl);
+      var store = getImgStore();
+      store[pendingImgTarget.getAttribute('data-img-id')] = dataUrl;
+      setImgStore(store);
+      showToast();
+      // if this image lives inside the shop grid, persist the grid's new state too
+      if (pendingImgTarget.closest('.shop-grid')) saveGridState();
+      if (pendingImgTarget.classList.contains('inline-image-block')) saveImgBlocks();
+      fileInput.value = '';
+      pendingImgTarget = null;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  loadSavedImages();
+
+  // ---- Generic button delete / edit-link (hero CTAs, CTA band, membership, tee times) ----
+  var BTN_DELETED_KEY = 'titanGolfClub_btnDeleted_v1';
+  var BTN_HREF_KEY = 'titanGolfClub_btnHrefs_v1';
+  var ADDED_BTNS_KEY = 'titanGolfClub_addedBtns_v1';
+  var addedBtnCounter = 0;
+
+  function getBtnDeleted(){
+    try{ return JSON.parse(localStorage.getItem(BTN_DELETED_KEY) || '[]'); }catch(e){ return []; }
+  }
+  function getBtnHrefs(){
+    try{ return JSON.parse(localStorage.getItem(BTN_HREF_KEY) || '{}'); }catch(e){ return {}; }
+  }
+  function getAddedBtns(){
+    try{ return JSON.parse(localStorage.getItem(ADDED_BTNS_KEY) || '[]'); }catch(e){ return []; }
+  }
+  function saveAddedBtns(list){
+    try{ localStorage.setItem(ADDED_BTNS_KEY, JSON.stringify(list)); }catch(e){}
+  }
+  function makeAddedButtonWrap(id, label, href){
+    var wrap = document.createElement('span');
+    wrap.className = 'btn-wrap added-btn-wrap';
+    wrap.setAttribute('data-btn-id', id);
+    wrap.innerHTML =
+      '<a href="' + href + '" class="btn btn-orange">' + label + '</a>' +
+      '<span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="' + id + '" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="' + id + '" title="Delete this button">✕</button></span>';
+    return wrap;
+  }
+  function insertAddedButtonIntoSection(sectionKey, wrap){
+    var sec = getSectionEl(sectionKey);
+    if (!sec) return false;
+    var container = sec.querySelector('.added-buttons-row');
+    if (!container){
+      container = document.createElement('div');
+      container.className = 'wrap added-buttons-row';
+      var imgSlot = sec.querySelector('.add-image-slot');
+      var refNode = imgSlot ? imgSlot.closest('.wrap') : null;
+      if (refNode && refNode.parentNode === sec) sec.insertBefore(container, refNode);
+      else sec.appendChild(container);
+    }
+    container.appendChild(wrap);
+    return true;
+  }
+  // Restore buttons added to default (non-custom) sections; custom sections restore theirs
+  // automatically as part of their own full-HTML snapshot via restoreCustomSections().
+  getAddedBtns().forEach(function(entry){
+    var wrap = makeAddedButtonWrap(entry.id, entry.label, entry.href);
+    insertAddedButtonIntoSection(entry.sectionKey, wrap);
+  });
+  // Apply saved deletions/link edits for static buttons (not inside shop grid or custom sections,
+  // which already persist their own full HTML snapshots).
+  getBtnDeleted().forEach(function(id){
+    var wrap = document.querySelector('.btn-wrap[data-btn-id="' + id + '"]');
+    if (wrap) wrap.remove();
+  });
+  (function(){
+    var hrefs = getBtnHrefs();
+    Object.keys(hrefs).forEach(function(id){
+      var wrap = document.querySelector('.btn-wrap[data-btn-id="' + id + '"]');
+      var a = wrap && wrap.querySelector('a');
+      if (a) a.setAttribute('href', hrefs[id]);
+    });
+  })();
+
+  document.addEventListener('click', function(e){
+    if (!editing) return;
+    var addBtnBtn = e.target.closest('.add-btn-btn');
+    if (addBtnBtn){
+      var sectionKey = addBtnBtn.getAttribute('data-section');
+      var label = window.prompt('Button label:', 'Learn More');
+      if (label === null || !label.trim()) return;
+      var hrefIn = window.prompt('Button link (URL, mailto:, or #section-id):', '#about');
+      if (hrefIn === null || !hrefIn.trim()) return;
+      addedBtnCounter++;
+      var newId = 'addedbtn-' + addedBtnCounter + '-' + Date.now();
+      var newWrap = makeAddedButtonWrap(newId, label.trim(), hrefIn.trim());
+      var sec = getSectionEl(sectionKey);
+      var isCustomSec = sec && sec.classList.contains('custom-section');
+      if (!insertAddedButtonIntoSection(sectionKey, newWrap)) return;
+      if (isCustomSec){
+        saveCustomSections();
+      } else {
+        var addedList = getAddedBtns();
+        addedList.push({ id: newId, sectionKey: sectionKey, label: label.trim(), href: hrefIn.trim() });
+        saveAddedBtns(addedList);
+      }
+      showToast();
+      return;
+    }
+    var delBtn = e.target.closest('.btn-del');
+    if (delBtn){
+      var wrap = delBtn.closest('.btn-wrap');
+      if (!wrap) return;
+      if (!confirm('Permanently delete this button?')) return;
+      var inShop = wrap.closest('.shop-grid');
+      var inCustom = wrap.closest('.custom-section');
+      var isAdded = wrap.classList.contains('added-btn-wrap');
+      var id = wrap.getAttribute('data-btn-id');
+      wrap.remove();
+      if (inShop){ saveGridState(); }
+      else if (inCustom){ saveCustomSections(); }
+      else if (isAdded){
+        saveAddedBtns(getAddedBtns().filter(function(b){ return b.id !== id; }));
+      }
+      else {
+        var deleted = getBtnDeleted();
+        if (deleted.indexOf(id) === -1) deleted.push(id);
+        try{ localStorage.setItem(BTN_DELETED_KEY, JSON.stringify(deleted)); }catch(e){}
+      }
+      showToast();
+      return;
+    }
+    var editBtn = e.target.closest('.btn-link-edit');
+    if (editBtn){
+      var wrap2 = editBtn.closest('.btn-wrap');
+      if (!wrap2) return;
+      var a2 = wrap2.querySelector('a');
+      if (!a2) return;
+      var newHref = window.prompt('New link URL, mailto:, or #section-id:', a2.getAttribute('href') || '');
+      if (newHref === null || !newHref.trim()) return;
+      a2.setAttribute('href', newHref.trim());
+      var inShop2 = wrap2.closest('.shop-grid');
+      var inCustom2 = wrap2.closest('.custom-section');
+      var isAdded2 = wrap2.classList.contains('added-btn-wrap');
+      if (inShop2){ saveGridState(); }
+      else if (inCustom2){ saveCustomSections(); }
+      else if (isAdded2){
+        var addedList2 = getAddedBtns();
+        addedList2.forEach(function(b){ if (b.id === wrap2.getAttribute('data-btn-id')) b.href = newHref.trim(); });
+        saveAddedBtns(addedList2);
+      }
+      else {
+        var hrefs2 = getBtnHrefs();
+        hrefs2[wrap2.getAttribute('data-btn-id')] = newHref.trim();
+        try{ localStorage.setItem(BTN_HREF_KEY, JSON.stringify(hrefs2)); }catch(e){}
+      }
+      showToast();
+    }
+  });
+
+  // ---- Footer quick links: add/edit/delete, per column ----
+  var FOOT_DELETED_KEY = 'titanGolfClub_footDeleted_v1';
+  var FOOT_HREF_KEY = 'titanGolfClub_footHrefs_v1';
+  var FOOT_CUSTOM_KEY = 'titanGolfClub_footCustom_v1';
+  var footCustomCounter = 0;
+
+  function getFootDeleted(){
+    try{ return JSON.parse(localStorage.getItem(FOOT_DELETED_KEY) || '[]'); }catch(e){ return []; }
+  }
+  function getFootHrefs(){
+    try{ return JSON.parse(localStorage.getItem(FOOT_HREF_KEY) || '{}'); }catch(e){ return {}; }
+  }
+  function getFootCustom(){
+    try{ return JSON.parse(localStorage.getItem(FOOT_CUSTOM_KEY) || '[]'); }catch(e){ return []; }
+  }
+  function makeFootLinkWrap(id, label, href){
+    var wrap = document.createElement('div');
+    wrap.className = 'foot-link-wrap';
+    wrap.setAttribute('data-footlink-id', id);
+    wrap.innerHTML =
+      '<a href="' + href + '">' + label + '</a>' +
+      '<span class="btn-tools">' +
+        '<button type="button" class="foot-link-edit" data-footlink-id="' + id + '" title="Edit link URL">🔗</button>' +
+        '<button type="button" class="foot-link-del" data-footlink-id="' + id + '" title="Delete this link">✕</button>' +
+      '</span>';
+    return wrap;
+  }
+  // Apply deletions and custom links before wiring anything else
+  getFootDeleted().forEach(function(id){
+    var w = document.querySelector('.foot-link-wrap[data-footlink-id="' + id + '"]');
+    if (w) w.remove();
+  });
+  getFootCustom().forEach(function(c){
+    var anchor = document.querySelector('.foot-col[data-foot-col="' + c.col + '"] .foot-links-anchor');
+    if (anchor) anchor.appendChild(makeFootLinkWrap(c.id, c.label, c.href));
+  });
+  (function(){
+    var hrefs = getFootHrefs();
+    Object.keys(hrefs).forEach(function(id){
+      var w = document.querySelector('.foot-link-wrap[data-footlink-id="' + id + '"]');
+      var a = w && w.querySelector('a');
+      if (a) a.setAttribute('href', hrefs[id]);
+    });
+  })();
+
+  document.addEventListener('click', function(e){
+    if (!editing) return;
+    var addFootBtn = e.target.closest('.add-footlink-btn');
+    if (addFootBtn){
+      var col = addFootBtn.getAttribute('data-col');
+      var flabel = window.prompt('Link label:', 'New Link');
+      if (flabel === null || !flabel.trim()) return;
+      var fhref = window.prompt('Link URL or #section-id:', '#about');
+      if (fhref === null || !fhref.trim()) return;
+      footCustomCounter++;
+      var fid = 'footcustom' + footCustomCounter + '-' + Date.now();
+      var anchor = document.querySelector('.foot-col[data-foot-col="' + col + '"] .foot-links-anchor');
+      if (anchor) anchor.appendChild(makeFootLinkWrap(fid, flabel.trim(), fhref.trim()));
+      var customList = getFootCustom();
+      customList.push({ id: fid, col: col, label: flabel.trim(), href: fhref.trim() });
+      try{ localStorage.setItem(FOOT_CUSTOM_KEY, JSON.stringify(customList)); }catch(e){}
+      showToast();
+      return;
+    }
+    var footDelBtn = e.target.closest('.foot-link-del');
+    if (footDelBtn){
+      var fid2 = footDelBtn.getAttribute('data-footlink-id');
+      if (!confirm('Permanently delete this link?')) return;
+      var w2 = footDelBtn.closest('.foot-link-wrap');
+      if (w2) w2.remove();
+      if (fid2.indexOf('footcustom') === 0){
+        var filtered = getFootCustom().filter(function(c){ return c.id !== fid2; });
+        try{ localStorage.setItem(FOOT_CUSTOM_KEY, JSON.stringify(filtered)); }catch(e){}
+      } else {
+        var deleted = getFootDeleted();
+        if (deleted.indexOf(fid2) === -1) deleted.push(fid2);
+        try{ localStorage.setItem(FOOT_DELETED_KEY, JSON.stringify(deleted)); }catch(e){}
+      }
+      showToast();
+      return;
+    }
+    var footEditBtn = e.target.closest('.foot-link-edit');
+    if (footEditBtn){
+      var fid3 = footEditBtn.getAttribute('data-footlink-id');
+      var w3 = footEditBtn.closest('.foot-link-wrap');
+      var a3 = w3 && w3.querySelector('a');
+      if (!a3) return;
+      var newHref3 = window.prompt('New link URL, mailto:, or #section-id:', a3.getAttribute('href') || '');
+      if (newHref3 === null || !newHref3.trim()) return;
+      a3.setAttribute('href', newHref3.trim());
+      if (fid3.indexOf('footcustom') === 0){
+        var list3 = getFootCustom();
+        list3.forEach(function(c){ if (c.id === fid3) c.href = newHref3.trim(); });
+        try{ localStorage.setItem(FOOT_CUSTOM_KEY, JSON.stringify(list3)); }catch(e){}
+      } else {
+        var hrefs3 = getFootHrefs();
+        hrefs3[fid3] = newHref3.trim();
+        try{ localStorage.setItem(FOOT_HREF_KEY, JSON.stringify(hrefs3)); }catch(e){}
+      }
+      showToast();
+    }
+  });
+
+  // ---- Primary nav: hamburger toggle, add/edit/delete quick links ----
+  var navToggleBtn = document.getElementById('nav-toggle-btn');
+  var primaryNav = document.getElementById('primary-nav');
+  var navOverlay = document.getElementById('nav-overlay');
+  var navCustomAnchor = document.getElementById('nav-custom-anchor');
+  var addNavLinkBtn = document.getElementById('add-nav-link-btn');
+  var NAV_DELETED_KEY = 'titanGolfClub_navDeleted_v1';
+  var NAV_HREF_KEY = 'titanGolfClub_navHrefs_v1';
+  var NAV_CUSTOM_KEY = 'titanGolfClub_navCustom_v1';
+  var navCustomCounter = 0;
+
+  function openNav(){
+    primaryNav.classList.add('open');
+    navOverlay.classList.add('open');
+    navToggleBtn.setAttribute('aria-expanded', 'true');
+  }
+  function closeNav(){
+    primaryNav.classList.remove('open');
+    navOverlay.classList.remove('open');
+    navToggleBtn.setAttribute('aria-expanded', 'false');
+  }
+  navToggleBtn.addEventListener('click', function(){
+    if (primaryNav.classList.contains('open')) closeNav(); else openNav();
+  });
+  navOverlay.addEventListener('click', closeNav);
+  primaryNav.addEventListener('click', function(e){
+    var link = e.target.closest('a');
+    if (link && !e.target.closest('.nav-item-tools')) closeNav();
+  });
+
+  function getNavDeleted(){
+    try{ return JSON.parse(localStorage.getItem(NAV_DELETED_KEY) || '[]'); }catch(e){ return []; }
+  }
+  function getNavHrefs(){
+    try{ return JSON.parse(localStorage.getItem(NAV_HREF_KEY) || '{}'); }catch(e){ return {}; }
+  }
+  function getNavCustom(){
+    try{ return JSON.parse(localStorage.getItem(NAV_CUSTOM_KEY) || '[]'); }catch(e){ return []; }
+  }
+
+  function applyNavHrefs(){
+    var hrefs = getNavHrefs();
+    Object.keys(hrefs).forEach(function(id){
+      var item = document.querySelector('.nav-link-item[data-nav-id="' + id + '"]');
+      var a = item && item.querySelector('a');
+      if (a) a.setAttribute('href', hrefs[id]);
+    });
+  }
+
+  function deleteNavItem(id){
+    var item = document.querySelector('.nav-link-item[data-nav-id="' + id + '"]');
+    if (item) item.remove();
+    if (id.indexOf('customnav') === 0){
+      var custom = getNavCustom().filter(function(c){ return c.id !== id; });
+      try{ localStorage.setItem(NAV_CUSTOM_KEY, JSON.stringify(custom)); }catch(e){}
+    } else {
+      var deleted = getNavDeleted();
+      if (deleted.indexOf(id) === -1) deleted.push(id);
+      try{ localStorage.setItem(NAV_DELETED_KEY, JSON.stringify(deleted)); }catch(e){}
+    }
+    showToast();
+  }
+
+  function makeNavItem(id, label, href){
+    var item = document.createElement('div');
+    item.className = 'nav-link-item';
+    item.setAttribute('data-nav-id', id);
+    item.innerHTML =
+      '<a href="' + href + '">' + label + '</a>' +
+      '<span class="nav-item-tools">' +
+        '<button type="button" class="nav-link-edit" data-nav-id="' + id + '" title="Edit link URL">🔗</button>' +
+        '<button type="button" class="nav-link-del" data-nav-id="' + id + '" title="Delete this link">✕</button>' +
+      '</span>';
+    return item;
+  }
+
+  // Apply deletions and custom links before wiring anything else
+  getNavDeleted().forEach(function(id){
+    var item = document.querySelector('.nav-link-item[data-nav-id="' + id + '"]');
+    if (item) item.remove();
+  });
+  getNavCustom().forEach(function(c){
+    var item = makeNavItem(c.id, c.label, c.href);
+    navCustomAnchor.parentNode.insertBefore(item, navCustomAnchor);
+  });
+  applyNavHrefs();
+
+  if (addNavLinkBtn){
+    addNavLinkBtn.addEventListener('click', function(){
+      var label = window.prompt('Link label (what it says):', 'New Link');
+      if (label === null || !label.trim()) return;
+      var href = window.prompt('Link URL or #section-id:', '#about');
+      if (href === null || !href.trim()) return;
+      navCustomCounter++;
+      var id = 'customnav' + navCustomCounter + '-' + Date.now();
+      var item = makeNavItem(id, label.trim(), href.trim());
+      navCustomAnchor.parentNode.insertBefore(item, navCustomAnchor);
+      var custom = getNavCustom();
+      custom.push({ id: id, label: label.trim(), href: href.trim() });
+      try{ localStorage.setItem(NAV_CUSTOM_KEY, JSON.stringify(custom)); }catch(e){}
+      showToast();
+    });
+  }
+
+  primaryNav.addEventListener('click', function(e){
+    if (!editing) return;
+    var delBtn = e.target.closest('.nav-link-del');
+    if (delBtn){
+      var id = delBtn.getAttribute('data-nav-id');
+      if (confirm('Permanently delete this link?')) deleteNavItem(id);
+      return;
+    }
+    var editBtn = e.target.closest('.nav-link-edit');
+    if (editBtn){
+      var eid = editBtn.getAttribute('data-nav-id');
+      var item = editBtn.closest('.nav-link-item');
+      var a = item.querySelector('a');
+      var newHref = window.prompt('New link URL or #section-id:', a.getAttribute('href') || '');
+      if (newHref === null || !newHref.trim()) return;
+      a.setAttribute('href', newHref.trim());
+      if (eid.indexOf('customnav') === 0){
+        var custom = getNavCustom();
+        custom.forEach(function(c){ if (c.id === eid) c.href = newHref.trim(); });
+        try{ localStorage.setItem(NAV_CUSTOM_KEY, JSON.stringify(custom)); }catch(e){}
+      } else {
+        var hrefs = getNavHrefs();
+        hrefs[eid] = newHref.trim();
+        try{ localStorage.setItem(NAV_HREF_KEY, JSON.stringify(hrefs)); }catch(e){}
+      }
+      showToast();
+    }
+  });
+
+  // ---- Section manager: show/hide default sections, add/remove custom sections ----
+  var VIS_KEY = 'titanGolfClub_sectionVisibility_v1';
+  var CUSTOM_KEY = 'titanGolfClub_customSections_v1';
+  var DELETED_KEY = 'titanGolfClub_deletedSections_v1';
+  var manageBtn = document.getElementById('manage-sections-toggle');
+  var LOGO_SIZE_KEY = 'titanGolfClub_logoSize_v1';
+  var logoSlider = document.getElementById('logo-size-slider');
+  (function initLogoSize(){
+    var saved = null;
+    try{ saved = localStorage.getItem(LOGO_SIZE_KEY); }catch(e){}
+    if (saved){
+      document.documentElement.style.setProperty('--logo-size', saved + 'px');
+      if (logoSlider) logoSlider.value = saved;
+    }
+  })();
+  if (logoSlider){
+    logoSlider.addEventListener('input', function(){
+      document.documentElement.style.setProperty('--logo-size', logoSlider.value + 'px');
+    });
+    logoSlider.addEventListener('change', function(){
+      try{ localStorage.setItem(LOGO_SIZE_KEY, logoSlider.value); }catch(e){}
+      showToast();
+    });
+  }
+  var sectionsPanel = document.getElementById('sections-panel');
+  var customAnchor = document.getElementById('custom-sections-anchor');
+  var addCustomBtn = document.getElementById('add-custom-section-btn');
+  var customSectionCounter = 0;
+
+  function getDeleted(){
+    try{ return JSON.parse(localStorage.getItem(DELETED_KEY) || '[]'); }catch(e){ return []; }
+  }
+
+  // Permanently remove a default section: delete it from the DOM and
+  // remember it so it stays gone on reload (unlike hide, which is reversible).
+  function deleteDefaultSection(id){
+    var sec = document.getElementById(id);
+    if (sec) sec.remove();
+    var row = sectionsPanel.querySelector('[data-section-row="' + id + '"]');
+    if (row) row.remove();
+    try{
+      var deleted = getDeleted();
+      if (deleted.indexOf(id) === -1) deleted.push(id);
+      localStorage.setItem(DELETED_KEY, JSON.stringify(deleted));
+      var hidden = JSON.parse(localStorage.getItem(VIS_KEY) || '{}');
+      delete hidden[id];
+      localStorage.setItem(VIS_KEY, JSON.stringify(hidden));
+    }catch(e){}
+    showToast();
+  }
+
+  // Apply any previously-deleted default sections before wiring up the rest,
+  // so a permanently deleted section never flashes on-screen or gets a live toggle.
+  getDeleted().forEach(function(id){ deleteDefaultSection(id); });
+
+  function applyVisibility(){
+    try{
+      var hidden = JSON.parse(localStorage.getItem(VIS_KEY) || '{}');
+      Object.keys(hidden).forEach(function(id){
+        var sec = document.getElementById(id);
+        if (sec) sec.style.display = hidden[id] ? 'none' : '';
+        var cb = document.querySelector('[data-section-toggle="' + id + '"]');
+        if (cb) cb.checked = !hidden[id];
+      });
+    }catch(e){ /* ignore */ }
+  }
+  applyVisibility();
+
+  // ---- Section reordering ----
+  var SECTION_ORDER_KEY = 'titanGolfClub_sectionOrder_v1';
+  var DEFAULT_SECTION_IDS = ['about', 'events', 'shop', 'membership', 'leaderboard', 'join'];
+
+  function applySectionOrder(){
+    var order;
+    try{ order = JSON.parse(localStorage.getItem(SECTION_ORDER_KEY) || 'null'); }catch(e){ order = null; }
+    if (!order) return;
+    var anchor = customAnchor; // sections + custom sections all sit before this anchor
+    order.forEach(function(id){
+      var sec = document.getElementById(id);
+      if (sec) anchor.parentNode.insertBefore(sec, anchor);
+    });
+    // also reorder the panel rows to match
+    order.forEach(function(id){
+      var row = sectionsPanel.querySelector('[data-section-row="' + id + '"]');
+      var addBtnRow = document.getElementById('add-custom-section-btn');
+      if (row && addBtnRow) addBtnRow.parentNode.insertBefore(row, addBtnRow);
+    });
+    updateMoveButtonStates();
+  }
+
+  function currentSectionOrder(){
+    return DEFAULT_SECTION_IDS.filter(function(id){ return document.getElementById(id); });
+  }
+
+  function saveSectionOrder(){
+    // capture actual current DOM order of whichever default sections still exist
+    var order = [];
+    Array.prototype.forEach.call(document.querySelectorAll('section[id]'), function(sec){
+      if (DEFAULT_SECTION_IDS.indexOf(sec.id) !== -1) order.push(sec.id);
+    });
+    try{ localStorage.setItem(SECTION_ORDER_KEY, JSON.stringify(order)); }catch(e){}
+  }
+
+  function updateMoveButtonStates(){
+    var order = currentSectionOrder();
+    order.forEach(function(id, idx){
+      var upBtn = sectionsPanel.querySelector('.section-move-btn[data-move="up"][data-section="' + id + '"]');
+      var downBtn = sectionsPanel.querySelector('.section-move-btn[data-move="down"][data-section="' + id + '"]');
+      if (upBtn) upBtn.disabled = (idx === 0);
+      if (downBtn) downBtn.disabled = (idx === order.length - 1);
+    });
+  }
+
+  applySectionOrder();
+  updateMoveButtonStates();
+
+  sectionsPanel.addEventListener('click', function(e){
+    if (!editing) return;
+    var moveBtn = e.target.closest('.section-move-btn');
+    if (!moveBtn || moveBtn.disabled) return;
+    var id = moveBtn.getAttribute('data-section');
+    var dir = moveBtn.getAttribute('data-move');
+    var sec = document.getElementById(id);
+    if (!sec) return;
+    if (dir === 'up'){
+      var prevSec = sec.previousElementSibling;
+      while (prevSec && !(prevSec.tagName === 'SECTION' && DEFAULT_SECTION_IDS.indexOf(prevSec.id) !== -1)) prevSec = prevSec.previousElementSibling;
+      if (prevSec) sec.parentNode.insertBefore(sec, prevSec);
+    } else {
+      var nextSec = sec.nextElementSibling;
+      while (nextSec && !(nextSec.tagName === 'SECTION' && DEFAULT_SECTION_IDS.indexOf(nextSec.id) !== -1)) nextSec = nextSec.nextElementSibling;
+      if (nextSec) sec.parentNode.insertBefore(nextSec, sec);
+    }
+    // reorder the matching panel row too
+    var row = sectionsPanel.querySelector('[data-section-row="' + id + '"]');
+    if (row){
+      if (dir === 'up' && row.previousElementSibling && row.previousElementSibling.hasAttribute('data-section-row')){
+        row.parentNode.insertBefore(row, row.previousElementSibling);
+      } else if (dir === 'down' && row.nextElementSibling && row.nextElementSibling.hasAttribute('data-section-row')){
+        row.parentNode.insertBefore(row.nextElementSibling, row);
+      }
+    }
+    saveSectionOrder();
+    updateMoveButtonStates();
+    showToast();
+  });
+
+  document.querySelectorAll('[data-section-toggle]').forEach(function(cb){
+    cb.addEventListener('change', function(){
+      var id = cb.getAttribute('data-section-toggle');
+      var sec = document.getElementById(id);
+      if (sec) sec.style.display = cb.checked ? '' : 'none';
+      try{
+        var hidden = JSON.parse(localStorage.getItem(VIS_KEY) || '{}');
+        hidden[id] = !cb.checked;
+        localStorage.setItem(VIS_KEY, JSON.stringify(hidden));
+      }catch(e){}
+      showToast();
+    });
+  });
+
+  document.querySelectorAll('.section-delete-btn').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var id = btn.getAttribute('data-section');
+      if (confirm('Permanently delete this section? This cannot be undone (unless you use Reset all edits).')){
+        deleteDefaultSection(id);
+      }
+    });
+  });
+
+  document.querySelectorAll('.remove-section-btn[data-section]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var id = btn.getAttribute('data-section');
+      if (confirm('Permanently delete this section? This cannot be undone (unless you use Reset all edits).')){
+        deleteDefaultSection(id);
+      }
+    });
+  });
+
+  if (manageBtn && sectionsPanel){
+    manageBtn.addEventListener('click', function(){
+      sectionsPanel.classList.toggle('open');
+    });
+  }
+
+  function saveCustomSections(){
+    var sections = customAnchor ? Array.prototype.map.call(
+      document.querySelectorAll('.custom-section'), function(s){ return s.outerHTML; }
+    ) : [];
+    try{ localStorage.setItem(CUSTOM_KEY, JSON.stringify(sections)); }catch(e){}
+    showToast();
+  }
+
+  function wireCustomSection(sec){
+    Array.prototype.forEach.call(sec.querySelectorAll('.editable'), function(el){
+      if (editing) el.setAttribute('contenteditable', 'true');
+    });
+    registerEditable(sec);
+    var removeBtn = sec.querySelector('.remove-section-btn');
+    if (removeBtn){
+      removeBtn.addEventListener('click', function(){
+        if (confirm('Permanently delete this section? This cannot be undone (unless you use Reset all edits).')){
+          sec.remove();
+          saveCustomSections();
+          showToast();
+        }
+      });
+    }
+  }
+
+  function makeCustomSection(heading, body){
+    customSectionCounter++;
+    var sid = 'custom' + customSectionCounter + '-' + Date.now();
+    var sec = document.createElement('section');
+    sec.className = 'custom-section';
+    sec.setAttribute('data-custom-id', sid);
+    sec.innerHTML =
+      '<button type="button" class="remove-section-btn">Delete Section</button>' +
+      '<button type="button" class="style-section-btn" data-section="' + sid + '">🎨 Style</button>' +
+      '<button type="button" class="add-btn-btn" data-section="' + sid + '">+ Add Button</button>' +
+      '<div class="wrap">' +
+        '<h2 class="editable">' + heading + '</h2>' +
+        '<p class="editable">' + body + '</p>' +
+        '<div class="add-image-slot" data-section="' + sid + '">' +
+          '<div class="add-media-row">' +
+          '<button type="button" class="btn btn-outline add-image-btn" style="color:var(--navy); border-color:var(--navy);" data-section="' + sid + '">+ Add Photo</button>' +
+          '<button type="button" class="btn btn-outline add-album-btn" style="color:var(--navy); border-color:var(--navy);" data-section="' + sid + '">+ Add Photo Album</button>' +
+          '<button type="button" class="btn btn-outline add-video-btn" style="color:var(--navy); border-color:var(--navy);" data-section="' + sid + '">+ Add Video</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    return sec;
+  }
+
+  function restoreCustomSections(){
+    try{
+      var saved = JSON.parse(localStorage.getItem(CUSTOM_KEY) || '[]');
+      saved.forEach(function(html){
+        var temp = document.createElement('div');
+        temp.innerHTML = html;
+        var sec = temp.firstElementChild;
+        if (sec && customAnchor){
+          customAnchor.parentNode.insertBefore(sec, customAnchor);
+          wireCustomSection(sec);
+        }
+      });
+    }catch(e){ /* ignore */ }
+  }
+  restoreCustomSections();
+
+  if (addCustomBtn){
+    addCustomBtn.addEventListener('click', function(){
+      var sec = makeCustomSection('New Section Title', 'Write something here — club rules, sponsor shoutouts, a photo recap, whatever your club needs.');
+      customAnchor.parentNode.insertBefore(sec, customAnchor);
+      wireCustomSection(sec);
+      saveCustomSections();
+      sectionsPanel.classList.remove('open');
+      sec.scrollIntoView({ behavior:'smooth', block:'center' });
+      var h = sec.querySelector('h2');
+      if (h){
+        h.focus();
+        var range = document.createRange();
+        range.selectNodeContents(h);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    });
+  }
+
+  // re-save custom section text edits (they use the generic editable system,
+  // but their existence/order/heading html must also persist via CUSTOM_KEY)
+  var customSaveTimer = null;
+  document.addEventListener('blur', function(e){
+    if (editing && e.target.closest && e.target.closest('.custom-section')){
+      clearTimeout(customSaveTimer);
+      customSaveTimer = setTimeout(saveCustomSections, 500);
+    }
+  }, true);
+
+  // ---- Per-section styling (background, gradient, entrance animation) ----
+  var STYLE_KEY = 'titanGolfClub_sectionStyles_v1';
+  var stylePanel = document.getElementById('style-panel');
+  var stylePanelOverlay = document.getElementById('style-panel-overlay');
+  var styleBg = document.getElementById('style-bg');
+  var styleGradientToggle = document.getElementById('style-gradient-toggle');
+  var styleGradientRow = document.getElementById('style-gradient-row');
+  var styleBg2 = document.getElementById('style-bg2');
+  var styleAnim = document.getElementById('style-anim');
+  var styleFont = document.getElementById('style-font');
+  var styleApplyBtn = document.getElementById('style-apply-btn');
+  var styleResetBtn = document.getElementById('style-reset-btn');
+  var stylePresets = document.querySelectorAll('.style-preset-swatch');
+  var currentStyleTarget = null;
+  var currentStyleKey = null;
+
+  function getSectionEl(key){
+    return document.getElementById(key) || document.querySelector('[data-custom-id="' + key + '"]');
+  }
+  function getStyleStore(){
+    try{ return JSON.parse(localStorage.getItem(STYLE_KEY) || '{}'); }catch(e){ return {}; }
+  }
+  function setStyleStore(store){
+    try{ localStorage.setItem(STYLE_KEY, JSON.stringify(store)); }catch(e){}
+  }
+  function applySectionStyle(el, cfg){
+    if (!el || !cfg) return;
+    if (cfg.bg && cfg.gradient && cfg.bg2){
+      el.style.background = 'linear-gradient(135deg, ' + cfg.bg + ', ' + cfg.bg2 + ')';
+    } else if (cfg.bg){
+      el.style.background = cfg.bg;
+    }
+    el.classList.remove('anim-fadeup', 'anim-fade', 'anim-ready', 'anim-in');
+    if (cfg.anim === 'fadeup' || cfg.anim === 'fade'){
+      el.classList.add(cfg.anim === 'fadeup' ? 'anim-fadeup' : 'anim-fade', 'anim-ready');
+      observeForAnimation(el);
+    }
+    var FONT_STACKS = {
+      fraunces: "'Fraunces', serif",
+      inter: "'Inter', sans-serif",
+      mono: "'Space Mono', monospace"
+    };
+    var stack = FONT_STACKS[cfg.font] || '';
+    var targets = [el].concat(Array.prototype.slice.call(el.querySelectorAll('*')));
+    targets.forEach(function(t){
+      if (t.closest && t.closest('.btn-tools, .nav-item-tools, .style-section-btn, .remove-section-btn')) return;
+      t.style.fontFamily = stack;
+    });
+  }
+
+  var animObserver = ('IntersectionObserver' in window) ? new IntersectionObserver(function(entries){
+    entries.forEach(function(entry){
+      if (entry.isIntersecting){
+        entry.target.classList.remove('anim-ready');
+        entry.target.classList.add('anim-in');
+        animObserver.unobserve(entry.target);
+      }
+    });
+  }, { threshold:0.15 }) : null;
+  function observeForAnimation(el){
+    if (animObserver) animObserver.observe(el);
+    else { el.classList.remove('anim-ready'); el.classList.add('anim-in'); }
+  }
+
+  function loadAllSectionStyles(){
+    var store = getStyleStore();
+    Object.keys(store).forEach(function(key){
+      applySectionStyle(getSectionEl(key), store[key]);
+    });
+  }
+
+  function openStylePanel(sectionKey){
+    currentStyleKey = sectionKey;
+    currentStyleTarget = getSectionEl(sectionKey);
+    var store = getStyleStore();
+    var cfg = store[sectionKey] || { bg:'#F6F1E4', gradient:false, bg2:'#14428F', anim:'none' };
+    styleBg.value = cfg.bg || '#F6F1E4';
+    styleGradientToggle.checked = !!cfg.gradient;
+    styleGradientRow.style.display = cfg.gradient ? 'block' : 'none';
+    styleBg2.value = cfg.bg2 || '#14428F';
+    styleAnim.value = cfg.anim || 'none';
+    styleFont.value = cfg.font || 'default';
+    stylePresets.forEach(function(s){ s.classList.remove('active'); });
+    stylePanel.classList.add('open');
+    stylePanelOverlay.classList.add('open');
+  }
+  function closeStylePanel(){
+    stylePanel.classList.remove('open');
+    stylePanelOverlay.classList.remove('open');
+    currentStyleTarget = null; currentStyleKey = null;
+  }
+
+  document.addEventListener('click', function(e){
+    if (!editing) return;
+    var btn = e.target.closest('.style-section-btn');
+    if (btn){ openStylePanel(btn.getAttribute('data-section')); }
+  });
+  stylePresets.forEach(function(swatch){
+    swatch.addEventListener('click', function(){
+      styleBg.value = swatch.getAttribute('data-bg');
+      var isGradient = swatch.getAttribute('data-gradient') === 'true';
+      styleGradientToggle.checked = isGradient;
+      styleGradientRow.style.display = isGradient ? 'block' : 'none';
+      if (isGradient) styleBg2.value = swatch.getAttribute('data-bg2');
+      stylePresets.forEach(function(s){ s.classList.remove('active'); });
+      swatch.classList.add('active');
+    });
+  });
+  stylePanelOverlay.addEventListener('click', closeStylePanel);
+  styleGradientToggle.addEventListener('change', function(){
+    styleGradientRow.style.display = styleGradientToggle.checked ? 'block' : 'none';
+    stylePresets.forEach(function(s){ s.classList.remove('active'); });
+  });
+  styleBg.addEventListener('input', function(){
+    stylePresets.forEach(function(s){ s.classList.remove('active'); });
+  });
+  styleBg2.addEventListener('input', function(){
+    stylePresets.forEach(function(s){ s.classList.remove('active'); });
+  });
+  styleApplyBtn.addEventListener('click', function(){
+    if (!currentStyleKey) return;
+    var cfg = {
+      bg: styleBg.value,
+      gradient: styleGradientToggle.checked,
+      bg2: styleBg2.value,
+      anim: styleAnim.value,
+      font: styleFont.value
+    };
+    var store = getStyleStore();
+    store[currentStyleKey] = cfg;
+    setStyleStore(store);
+    applySectionStyle(currentStyleTarget, cfg);
+    showToast();
+    closeStylePanel();
+  });
+  styleResetBtn.addEventListener('click', function(){
+    if (!currentStyleKey || !currentStyleTarget) return;
+    var store = getStyleStore();
+    delete store[currentStyleKey];
+    setStyleStore(store);
+    currentStyleTarget.style.background = '';
+    currentStyleTarget.classList.remove('anim-fadeup', 'anim-fade', 'anim-ready', 'anim-in');
+    var resetTargets = [currentStyleTarget].concat(Array.prototype.slice.call(currentStyleTarget.querySelectorAll('*')));
+    resetTargets.forEach(function(t){ t.style.fontFamily = ''; });
+    showToast();
+    closeStylePanel();
+  });
+  loadAllSectionStyles();
+
+  // ---- Add-image blocks within any section ----
+  var IMG_BLOCKS_KEY = 'titanGolfClub_imgBlocks_v1';
+
+  function makeImageBlock(){
+    var block = document.createElement('div');
+    block.className = 'inline-image-block editable-img';
+    block.setAttribute('data-img-role', 'inline');
+    block.innerHTML =
+      '<span class="img-upload-hint">Click to<br>upload photo</span>' +
+      '<button type="button" class="remove-image-btn" title="Remove image">×</button>';
+    return block;
+  }
+
+  function saveImgBlocks(){
+    var data = {};
+    document.querySelectorAll('.add-image-slot').forEach(function(slot){
+      var key = slot.getAttribute('data-section');
+      var blocks = Array.prototype.map.call(slot.querySelectorAll('.inline-image-block'), function(b){
+        return { id: b.getAttribute('data-img-id') || null };
+      });
+      if (blocks.length) data[key] = blocks;
+    });
+    try{ localStorage.setItem(IMG_BLOCKS_KEY, JSON.stringify(data)); }catch(e){}
+  }
+
+  function restoreImgBlocks(){
+    var data = {};
+    try{ data = JSON.parse(localStorage.getItem(IMG_BLOCKS_KEY) || '{}'); }catch(e){}
+    var imgStore = getImgStore();
+    Object.keys(data).forEach(function(key){
+      var slot = document.querySelector('.add-image-slot[data-section="' + key + '"]');
+      if (!slot) return;
+      var mediaRow = slot.querySelector('.add-media-row');
+      data[key].forEach(function(entry){
+        var block = makeImageBlock();
+        if (entry.id){
+          block.setAttribute('data-img-id', entry.id);
+          if (imgStore[entry.id]) applyImage(block, imgStore[entry.id]);
+        }
+        slot.insertBefore(block, mediaRow || null);
+      });
+    });
+  }
+  restoreImgBlocks();
+
+  function insertImageBlock(slot, openPicker){
+    var block = makeImageBlock();
+    var mediaRow = slot.querySelector('.add-media-row');
+    slot.insertBefore(block, mediaRow || null);
+    saveImgBlocks();
+    if (openPicker){
+      pendingImgTarget = block;
+      fileInput.click();
+    }
+    return block;
+  }
+
+  document.addEventListener('click', function(e){
+    if (!editing) return;
+    var addImgBtn = e.target.closest('.add-image-btn');
+    if (addImgBtn){
+      var slot = addImgBtn.closest('.add-image-slot');
+      insertImageBlock(slot, true);
+      return;
+    }
+    var removeImgBtn = e.target.closest('.remove-image-btn');
+    if (removeImgBtn){
+      var imgBlock = removeImgBtn.closest('.inline-image-block');
+      if (imgBlock && confirm('Remove this image?')){
+        var imgId = imgBlock.getAttribute('data-img-id');
+        imgBlock.remove();
+        if (imgId){
+          var store = getImgStore();
+          delete store[imgId];
+          setImgStore(store);
+        }
+        saveImgBlocks();
+      }
+    }
+  });
+
+  // ---- Photo album mode + video blocks, per add-image-slot ----
+  var ALBUM_GRID_KEY = 'titanGolfClub_albumGrid_v1';
+  var VIDEO_BLOCKS_KEY = 'titanGolfClub_videoBlocks_v1';
+  var videoIdCounter = 0;
+
+  function getAlbumGridSlots(){
+    try{ return JSON.parse(localStorage.getItem(ALBUM_GRID_KEY) || '[]'); }catch(e){ return []; }
+  }
+  function markSlotAsAlbum(key){
+    var list = getAlbumGridSlots();
+    if (list.indexOf(key) === -1){ list.push(key); try{ localStorage.setItem(ALBUM_GRID_KEY, JSON.stringify(list)); }catch(e){} }
+  }
+  function applyAlbumGridSlots(){
+    getAlbumGridSlots().forEach(function(key){
+      var slot = document.querySelector('.add-image-slot[data-section="' + key + '"]');
+      if (slot) slot.classList.add('album-grid');
+    });
+  }
+  applyAlbumGridSlots();
+
+  function videoEmbedHTML(url){
+    var yt = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([\w-]+)/);
+    var vimeo = url.match(/vimeo\.com\/(\d+)/);
+    if (yt) return '<iframe src="https://www.youtube.com/embed/' + yt[1] + '" title="Video" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>';
+    if (vimeo) return '<iframe src="https://player.vimeo.com/video/' + vimeo[1] + '" title="Video" frameborder="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen loading="lazy"></iframe>';
+    return '<video src="' + url.replace(/"/g, '&quot;') + '" controls preload="metadata"></video>';
+  }
+
+  function makeVideoBlock(url, id){
+    var block = document.createElement('div');
+    block.className = 'inline-video-block';
+    block.setAttribute('data-video-id', id || ('vid' + (videoIdCounter++) + '-' + Date.now()));
+    block.setAttribute('data-video-url', url);
+    block.innerHTML = videoEmbedHTML(url) + '<button type="button" class="remove-video-btn" title="Remove video">×</button>';
+    return block;
+  }
+
+  function saveVideoBlocks(){
+    var data = {};
+    document.querySelectorAll('.add-image-slot').forEach(function(slot){
+      var key = slot.getAttribute('data-section');
+      var blocks = Array.prototype.map.call(slot.querySelectorAll('.inline-video-block'), function(b){
+        return { id: b.getAttribute('data-video-id'), url: b.getAttribute('data-video-url') };
+      });
+      if (blocks.length) data[key] = blocks;
+    });
+    try{ localStorage.setItem(VIDEO_BLOCKS_KEY, JSON.stringify(data)); }catch(e){}
+  }
+
+  function restoreVideoBlocks(){
+    var data = {};
+    try{ data = JSON.parse(localStorage.getItem(VIDEO_BLOCKS_KEY) || '{}'); }catch(e){}
+    Object.keys(data).forEach(function(key){
+      var slot = document.querySelector('.add-image-slot[data-section="' + key + '"]');
+      if (!slot) return;
+      data[key].forEach(function(entry){
+        var block = makeVideoBlock(entry.url, entry.id);
+        var mediaRow = slot.querySelector('.add-media-row');
+        slot.insertBefore(block, mediaRow || null);
+      });
+    });
+  }
+  restoreVideoBlocks();
+
+  document.addEventListener('click', function(e){
+    if (!editing) return;
+    var albumBtn = e.target.closest('.add-album-btn');
+    if (albumBtn){
+      var aSlot = albumBtn.closest('.add-image-slot');
+      var aKey = aSlot.getAttribute('data-section');
+      aSlot.classList.add('album-grid');
+      markSlotAsAlbum(aKey);
+      insertImageBlock(aSlot, false);
+      insertImageBlock(aSlot, false);
+      insertImageBlock(aSlot, false);
+      showToast();
+      return;
+    }
+    var videoBtn = e.target.closest('.add-video-btn');
+    if (videoBtn){
+      var vUrl = window.prompt('Paste a YouTube, Vimeo, or direct video (.mp4) URL:');
+      if (vUrl === null || !vUrl.trim()) return;
+      var vSlot = videoBtn.closest('.add-image-slot');
+      var vBlock = makeVideoBlock(vUrl.trim());
+      var mediaRow2 = vSlot.querySelector('.add-media-row');
+      vSlot.insertBefore(vBlock, mediaRow2 || null);
+      saveVideoBlocks();
+      if (vSlot.closest('.custom-section')) saveCustomSections();
+      showToast();
+      return;
+    }
+    var removeVideoBtn = e.target.closest('.remove-video-btn');
+    if (removeVideoBtn){
+      var vidBlock = removeVideoBtn.closest('.inline-video-block');
+      if (vidBlock && confirm('Remove this video?')){
+        var wasCustom = vidBlock.closest('.custom-section');
+        vidBlock.remove();
+        saveVideoBlocks();
+        if (wasCustom) saveCustomSections();
+        showToast();
+      }
+    }
+  });
+})();
+</script>
+
+</body>
+</html>
