@@ -19,8 +19,8 @@ Folder layout (keep it exactly like this):
 ## Using it
 - Scroll to the footer and click the small **Admin** link, sign in.
 - Edit mode turns on. Everything you change publishes automatically (watch the status line in the orange bar).
-- Edit the Alumni & Faculty price by clicking the number. Change colors under **Manage Sections -> Color Scheme**.
-- **Save & Exit** (bottom-right) publishes and leaves edit mode. **Log out** is in the orange bar.
+- Click the number on the **Full Member** or **Alumni & Faculty** card to edit the price. Changing Full Member dues also updates the amounts in the homepage join button and dues stat.
+- Change colors under **Manage Sections -> Color Scheme**. **Save & Exit** (bottom-left) publishes and leaves edit mode. **Log out** is in the orange bar.
 
 ## Notes
 - Photos are stored inside the saved data (limit about 5 MB total). Use small/compressed photos.
