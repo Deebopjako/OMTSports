@@ -553,16 +553,6 @@
   @media (max-width:560px){
     .foot-grid{ grid-template-columns:1fr; }
     .hstat{ padding-right:0; margin-right:16px; }
-    #edit-toggle{
-      bottom:14px; right:14px; padding:11px 16px; font-size:12.5px;
-    }
-    #manage-sections-toggle{
-      bottom:70px; right:14px; padding:11px 16px; font-size:12.5px;
-    }
-    .save-toast{ bottom:126px; right:14px; left:14px; text-align:center; }
-    #sections-panel{
-      right:14px; left:14px; bottom:122px; width:auto; max-height:52vh;
-    }
     #style-panel{
       width:92vw; max-width:340px; padding:18px;
     }
@@ -656,7 +646,7 @@
 
   /* ---------- EDIT MODE ---------- */
   #edit-toggle{
-    position:fixed; bottom:22px; right:22px; z-index:9999;
+    position:fixed; bottom:22px; left:22px; z-index:9999;
     display:flex; align-items:center; gap:9px;
     background:var(--navy); color:var(--cream);
     border:2px solid var(--orange);
@@ -710,7 +700,7 @@
   }
   body.edit-active .editable-img:hover .img-upload-hint{ display:flex; }
   .save-toast{
-    position:fixed; bottom:80px; right:22px; z-index:9999;
+    position:fixed; bottom:80px; left:22px; z-index:9999;
     background:var(--navy); color:var(--cream);
     padding:10px 16px; border-radius:6px; font-size:13px;
     font-family:'Inter', sans-serif; border-left:3px solid var(--orange);
@@ -721,7 +711,7 @@
 
   /* ---------- SECTION MANAGER ---------- */
   #manage-sections-toggle{
-    display:none; position:fixed; bottom:22px; right:190px; z-index:9999;
+    display:none; position:fixed; bottom:22px; left:190px; z-index:9999;
     align-items:center; gap:9px;
     background:var(--royal); color:var(--cream); border:2px solid var(--navy);
     padding:13px 20px; border-radius:30px;
@@ -731,13 +721,19 @@
   body.edit-active #manage-sections-toggle{ display:inline-flex; }
 
   #sections-panel{
-    display:none; position:fixed; bottom:78px; right:190px; z-index:9999;
+    display:none; position:fixed; bottom:78px; left:190px; z-index:9999;
     width:280px; max-height:60vh; overflow-y:auto;
     background:var(--cream); color:var(--ink); border-radius:10px;
     box-shadow:0 24px 50px rgba(0,0,0,0.4); border:1.5px solid var(--line-dark);
     padding:18px 18px 14px;
   }
   #sections-panel.open{ display:block; }
+  @media (max-width:560px){
+    #edit-toggle{ bottom:14px; left:14px; padding:11px 16px; font-size:12.5px; }
+    #manage-sections-toggle{ bottom:70px; left:14px; padding:11px 16px; font-size:12.5px; }
+    .save-toast{ bottom:126px; left:14px; }
+    #sections-panel{ right:14px; left:14px; bottom:122px; width:auto; max-height:52vh; }
+  }
   #sections-panel h4{
     font-family:'Space Mono', monospace; font-size:11px; text-transform:uppercase; letter-spacing:0.06em;
     color:var(--royal); margin:0 0 12px;
@@ -894,7 +890,7 @@
   .anim-fade.anim-in{ animation:fadeIn .8s ease forwards; }
 
   /* ---------- ADMIN LINK / LOGIN / THEME / PRICE (added) ---------- */
-  .foot-admin{ text-align:right; padding-top:10px; }
+  .foot-admin{ text-align:left; padding-top:10px; }
   .foot-admin a{ font-family:'Space Mono', monospace; font-size:11px; letter-spacing:0.06em; color:rgba(246,241,228,0.38); text-decoration:none; }
   .foot-admin a:hover{ color:var(--orange); }
   #edit-toggle{ display:none; }
@@ -957,13 +953,13 @@
         <h1><span class="editable">Where Titans</span><br><span class="editable">tee off </span><em class="editable">together.</em></h1>
         <p class="lede">A student-run golf community at CSUF for every handicap — from first-timers borrowing a 7-iron to varsity-adjacent grinders. Weekly rounds, budget-friendly clinics, and a clubhouse full of fellow Titans.</p>
         <div class="hero-ctas">
-          <span class="btn-wrap" data-btn-id="hero-join"><a href="#join" class="btn btn-orange">Become a Member — $25/sem</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="hero-join" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="hero-join" title="Delete this button">✕</button></span></span>
+          <span class="btn-wrap" data-btn-id="hero-join"><a href="#join" class="btn btn-orange" data-price-display="full">Become a Member — $25/sem</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="hero-join" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="hero-join" title="Delete this button">✕</button></span></span>
           <span class="btn-wrap" data-btn-id="hero-events"><a href="#events" class="btn btn-outline">See Upcoming Tee Times</a><span class="btn-tools"><button type="button" class="btn-link-edit" data-btn-id="hero-events" title="Edit link URL">🔗</button><button type="button" class="btn-del" data-btn-id="hero-events" title="Delete this button">✕</button></span></span>
         </div>
         <div class="hero-stats">
           <div class="hstat"><div class="num">180+</div><div class="lab">Active Members</div></div>
           <div class="hstat"><div class="num">24</div><div class="lab">Rounds / Semester</div></div>
-          <div class="hstat"><div class="num">$25</div><div class="lab">Dues, All Season</div></div>
+          <div class="hstat"><div class="num" data-price-display="full">$25</div><div class="lab">Dues, All Season</div></div>
           <div class="hstat"><div class="num">6</div><div class="lab">Partner Courses</div></div>
         </div>
       </div>
@@ -1226,7 +1222,7 @@
     <button type="button" id="add-category-btn" class="btn btn-outline" style="color:var(--navy); border-color:var(--navy); margin-top:28px; margin-left:10px; display:none;">+ Add Category</button>
 
     <div class="shop-note">
-      <strong>Setup note:</strong> each "Buy Now" button points to a placeholder link until you set your own. In <strong>Admin Only</strong> mode, click the 🔗 next to any Buy Now button to paste in your real Stripe Payment Link (create one per listing at Stripe Dashboard → Payment Links → New), or click the ✕ to remove just that button. Photos are placeholder graphics — click one to upload a real photo. Turn on <strong>Admin Only</strong> mode (bottom-right button) to reveal the <strong>+ Add New Listing</strong> button above and add more balls yourself.
+      <strong>Setup note:</strong> each "Buy Now" button points to a placeholder link until you set your own. In <strong>Admin Only</strong> mode, click the 🔗 next to any Buy Now button to paste in your real Stripe Payment Link (create one per listing at Stripe Dashboard → Payment Links → New), or click the ✕ to remove just that button. Photos are placeholder graphics — click one to upload a real photo. Turn on <strong>Admin Only</strong> mode (use the Admin link in the footer) to reveal the <strong>+ Add New Listing</strong> button above and add more balls yourself.
     </div>
   </div>
 
@@ -1257,7 +1253,7 @@
       <div class="tier featured">
         <span class="tag">Most Joined</span>
         <h3>Full Member</h3>
-        <div class="price">$25<sup>/sem</sup></div>
+        <div class="price">$<span class="price-edit" data-no-edit data-price-id="full" data-default="25" title="Edit mode: click to change Full Member dues">25</span><sup>/sem</sup></div>
         <div class="per">Best value for regular players</div>
         <ul>
           <li>Priority tee time booking</li>
@@ -1734,6 +1730,8 @@
 
   function saveEdit(el){
     try{
+      var priceId = el.getAttribute('data-price-display');
+      if (priceId) updatePriceDisplay(el, cleanPrice(readPrices()[priceId] || ''));
       var saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
       saved[el.getAttribute('data-edit-id')] = el.textContent;
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
@@ -1906,20 +1904,31 @@
     }).catch(function(){});
   }
 
-  // ---- Editable membership price ($40 Alumni & Faculty tier) ----
+  // ---- Editable membership prices ----
   var PRICES_KEY = 'titanGolfClub_prices_v1';
   var priceEls = document.querySelectorAll('.price-edit');
   function readPrices(){ try{ return JSON.parse(localStorage.getItem(PRICES_KEY) || '{}') || {}; }catch(e){ return {}; } }
   function cleanPrice(v){ return String(v).replace(/[^0-9.,]/g, '').slice(0, 8); }
+  function updatePriceDisplay(el, amount){
+    if (!amount) return;
+    el.textContent = el.textContent.replace(/\$\s*\d+(?:[.,]\d+)*/g, function(){ return '$' + amount; });
+  }
+  function renderPrice(el, amount){
+    el.textContent = amount;
+    var id = el.getAttribute('data-price-id');
+    document.querySelectorAll('[data-price-display="' + id + '"]').forEach(function(display){
+      updatePriceDisplay(display, amount);
+    });
+  }
   (function(){
     var saved = readPrices();
     Array.prototype.forEach.call(priceEls, function(el){
       var id = el.getAttribute('data-price-id');
-      if (saved[id]) el.textContent = cleanPrice(saved[id]) || el.getAttribute('data-default');
+      if (saved[id]) renderPrice(el, cleanPrice(saved[id]) || el.getAttribute('data-default'));
       el.addEventListener('blur', function(){
         if (!editing) return;
         var v = cleanPrice(el.textContent) || el.getAttribute('data-default');
-        el.textContent = v;
+        renderPrice(el, v);
         var p = readPrices(); p[id] = v;
         try{ localStorage.setItem(PRICES_KEY, JSON.stringify(p)); showToast(); }catch(e){}
       });
